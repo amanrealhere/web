@@ -24,8 +24,10 @@ if [ -d .venv ]; then
   rm -rf .venv
 fi
 python -m venv --system-site-packages .venv
-.venv/bin/python -m pip install --upgrade pip
-.venv/bin/python -m pip install -r requirements.txt
+
+# -vv enables detailed pip progress, dependency-resolution, and build logs.
+.venv/bin/python -m pip -vv install --upgrade pip
+.venv/bin/python -m pip -vv install -r requirements.txt
 
 CONFIG_DIR="$HOME/.config/termuxgpt"
 CONFIG_FILE="$CONFIG_DIR/server.env"
