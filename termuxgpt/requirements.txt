@@ -1,1 +1,3 @@
 mcp>=2.3,<3
+# Pin to a pydantic-core version with a published Python 3.14 Termux wheel.
+pydantic==2.12.5
