@@ -32,13 +32,14 @@ command -v node >/dev/null 2>&1 || {
 command -v npm >/dev/null 2>&1 || die "npm was not found. Try: pkg install nodejs"
 
 # Install the official ngrok SDK once, outside the Git checkout.
-if [ ! -d "$NGROK_MODULE" ]; then
-  echo "Installing the official ngrok Node.js SDK for Android (first run only)..."
+export TERMUXGPT_NGROK_MODULE="$NGROK_MODULE"
+if ! node -e 'require(process.env.TERMUXGPT_NGROK_MODULE)' >/dev/null 2>&1; then
+  echo "Installing or repairing the official ngrok Node.js SDK for Android..."
   mkdir -p "$NGROK_NODE_PREFIX"
   npm install --prefix "$NGROK_NODE_PREFIX" --no-audit --no-fund @ngrok/ngrok@1.8.1
 fi
-
-export TERMUXGPT_NGROK_MODULE="$NGROK_MODULE"
+node -e 'require(process.env.TERMUXGPT_NGROK_MODULE)' >/dev/null 2>&1 ||
+  die "The ngrok SDK could not load on this Android/Node.js installation."
 
 SERVER_PID=""
 cleanup() {
@@ -61,7 +62,7 @@ SERVER_PID=$!
 
 # Wait until the local MCP HTTP listener accepts TCP connections.
 READY=0
-for _ in $(seq 1 30); do
+for _ in {1..30}; do
   if ! kill -0 "$SERVER_PID" 2>/dev/null; then
     wait "$SERVER_PID" || true
     die "MCP server exited before becoming ready. See the error above."
