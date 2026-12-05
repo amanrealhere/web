@@ -1,47 +1,113 @@
-# TermuxGPT
+# TermuxGPT — ChatGPT to your Android Termux Bash
 
-A phone-side Bash bridge for running explicitly approved commands in Android Termux, with a remote MCP relay planned as the ChatGPT connection point.
+This project runs an MCP server **on your Android phone**. A Cloudflare Quick Tunnel gives ChatGPT a public HTTPS route to it. There is no separate VPS, relay application, GitHub Actions workflow, or website backend.
 
-## What exists in this first commit
+## Do these steps in order
 
-- `bridge/termux_bridge.py`: a Termux-side WebSocket client. It connects outbound over TLS, authenticates with a bearer token, asks for local approval for every command, runs approved commands through Bash, and returns stdout, stderr, and the exit code.
-- `bridge/requirements.txt`: Python dependency list.
-- `PROTOCOL.md`: the message contract the future relay/MCP server must implement.
+### 1. Clone the repository in Termux
 
-## Important status
-
-**This is not yet a complete ChatGPT-to-phone connection.** The relay/MCP server and its hosting/deployment are not included yet. GitHub Pages can host static documentation or a dashboard, but it cannot run the persistent WebSocket relay or execute Termux commands.
-
-## Requirements
-
-- Android with Termux and Python installed
-- A relay endpoint that supports authenticated WebSockets over `wss://`
-- A strong, private pairing token
-
-## Install the phone bridge
-
-In Termux:
+Open Termux and run:
 
 ```bash
-pkg update
-pkg install python
-python -m pip install -r bridge/requirements.txt
+pkg update -y
+pkg install -y git
+git clone https://github.com/amanrealhere/web.git
+cd web/termuxgpt
 ```
 
-Set the relay URL and token in your Termux session (do not commit the token):
+If you already cloned the repository, go to that clone's `web` folder, run `git pull`, then `cd termuxgpt`.
+
+### 2. Install TermuxGPT
 
 ```bash
-export TERMGPT_RELAY_URL='wss://YOUR-RELAY-HOST/ws'
-export TERMGPT_TOKEN='YOUR-LONG-RANDOM-TOKEN'
-python bridge/termux_bridge.py
+bash install.sh
 ```
 
-The bridge will reject non-TLS relay URLs. It prompts locally before executing each command. Keep the Termux session visible and stop the bridge with Ctrl+C when not in use.
+This installs Python dependencies and creates a private MCP URL path. You only need to do this once.
 
-## Security
+### 3. Start the MCP server
 
-This bridge can execute arbitrary Bash commands with the permissions of the Termux app. Review commands before approving them. Do not expose the bridge directly to the public internet, do not share the pairing token, and do not store secrets in this repository. Android/Termux permissions still limit what the process can access.
+In the first Termux session:
 
-## Next implementation milestone
+```bash
+bash run-server.sh
+```
 
-Build and deploy the authenticated relay plus MCP server, then connect the bridge to that relay and test the full round trip. Until that exists, the ChatGPT integration is not operational.
+Leave it running. It listens only on your phone at `127.0.0.1:8000`.
+
+### 4. Start the public tunnel
+
+Open a **second Termux session** (swipe from the left edge and choose New session), then run:
+
+```bash
+cd ~/web/termuxgpt
+bash run-tunnel.sh
+```
+
+Termux will install `cloudflared` if needed. Wait for a URL like:
+
+```
+https://random-words.trycloudflare.com
+```
+
+Keep both sessions running. Quick Tunnel URLs are temporary and change when the tunnel restarts.
+
+### 5. Create your MCP connector in ChatGPT
+
+Open ChatGPT's connector settings and create a custom MCP connector. Use the HTTPS URL from step 4, followed by the private path created by the installer.
+
+To find the exact path, open a **third Termux session** and run:
+
+```bash
+cat ~/.config/termuxgpt/server.env
+```
+
+It contains a line like:
+
+```
+TERMGPT_MCP_PATH=/s/long-random-secret/mcp
+```
+
+Combine the two parts. Example:
+
+```
+https://random-words.trycloudflare.com/s/long-random-secret/mcp
+```
+
+Paste that complete URL into the custom MCP connector setup and finish connecting it. Do not include the `TERMGPT_MCP_PATH=` text itself.
+
+### 6. Test it from ChatGPT
+
+Ask ChatGPT to call `termux_status`. Then ask it to call `run_bash` with:
+
+```bash
+pwd && python --version && git --version
+```
+
+You should receive the actual output and exit code from your phone.
+
+## What it can run
+
+Anything installed and available in Termux Bash: Python, Node.js, PHP, Git, Clang/C/C++, Ruby, Perl, Go, `pkg`, shell scripts, and normal file commands. Install additional tools from Termux with `pkg install`.
+
+## Daily use
+
+1. Open Termux.
+2. In one session run `cd ~/web/termuxgpt && bash run-server.sh`.
+3. In another session run `cd ~/web/termuxgpt && bash run-tunnel.sh`.
+4. If the Quick Tunnel URL changed, update the MCP connector URL in ChatGPT.
+
+Keep Android from putting Termux to sleep while using it. Stop both processes with Ctrl+C.
+
+## Troubleshooting
+
+- **`mcp` import error:** run `bash install.sh` again.
+- **`cloudflared: command not found`:** run `pkg update && pkg install cloudflared`, then retry `bash run-tunnel.sh`.
+- **Connector cannot connect:** confirm both sessions are still running and that the URL contains the exact path from `server.env`.
+- **Python version too old:** update Termux packages with `pkg update && pkg upgrade`, then rerun the installer.
+
+## Notes
+
+- The server uses MCP Streamable HTTP in stateless JSON-response mode, avoiding the long-lived SSE stream that Cloudflare Quick Tunnels do not support. Quick Tunnels are intended for testing and have no uptime guarantee.
+- The endpoint uses a private random URL path because custom connector setup may not allow arbitrary Authorization headers.
+- The old `bridge/` WebSocket prototype is not used by this direct-MCP setup.
