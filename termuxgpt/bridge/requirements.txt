@@ -1,1 +1,1 @@
-websockets>=14,<16
+# Legacy WebSocket prototype; the direct MCP server in ../server.py is the current implementation.
