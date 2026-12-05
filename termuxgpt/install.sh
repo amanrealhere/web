@@ -35,4 +35,6 @@ fi
 echo
 echo "TermuxGPT is installed."
 echo "Private endpoint path saved in: $CONFIG_FILE"
-echo "Next: run ./run-server.sh in this Termux session."
+echo "Your MCP path:"
+grep '^TERMGPT_MCP_PATH=' "$CONFIG_FILE"
+echo "Next: run: bash run-server.sh"
