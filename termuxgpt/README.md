@@ -11,7 +11,7 @@ cd ~/web/termuxgpt
 bash start.sh
 ```
 
-That single script starts the local Python MCP server, starts the ngrok tunnel, prints the complete MCP connector URL, and keeps both processes running in the same Termux session. Press **Ctrl+C once** to stop both.
+That single script starts the local Python MCP server, starts the ngrok tunnel, prints the complete MCP connector URL, and keeps both processes running in the same Termux session. **It does not expire after 120 seconds or a few seconds**; leave it open while you configure ChatGPT. Press **Ctrl+C once** to stop both.
 
 ## One-time setup
 
