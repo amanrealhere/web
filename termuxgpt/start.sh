@@ -88,7 +88,10 @@ export NGROK_AUTHTOKEN
 echo
 echo "Starting ngrok using your account-assigned free development domain..."
 echo "The domain is stable across restarts. Keep this session open."
-node <<'NODE'
+# Keep Node's stdin attached to the interactive terminal. Feeding the JavaScript
+# through a heredoc directly to node closes stdin at EOF and can make the process
+# exit immediately after printing the URL. Pass source via -e instead.
+node -e "$(cat <<'NODE'
 const ngrok = require(process.env.TERMUXGPT_NGROK_MODULE);
 
 (async () => {
@@ -136,3 +139,4 @@ const ngrok = require(process.env.TERMUXGPT_NGROK_MODULE);
   }
 })();
 NODE
+)"
