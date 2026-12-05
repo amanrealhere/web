@@ -25,9 +25,12 @@ if [ -d .venv ]; then
 fi
 python -m venv --system-site-packages .venv
 
-# -vv enables detailed pip progress, dependency-resolution, and build logs.
+# -vv enables detailed pip logs. TUR publishes Android wheels, including
+# pydantic-core 2.41.5 for Termux Python 3.14; requirements pin that version.
 .venv/bin/python -m pip -vv install --upgrade pip
-.venv/bin/python -m pip -vv install -r requirements.txt
+.venv/bin/python -m pip -vv install \
+  --extra-index-url https://termux-user-repository.github.io/pypi/ \
+  -r requirements.txt
 
 CONFIG_DIR="$HOME/.config/termuxgpt"
 CONFIG_FILE="$CONFIG_DIR/server.env"
