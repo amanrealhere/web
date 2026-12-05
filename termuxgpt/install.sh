@@ -9,7 +9,8 @@ if [ -z "${PREFIX:-}" ] || [ ! -d "$PREFIX" ]; then
 fi
 
 pkg update -y
-pkg install -y python git bash
+# These native Termux builds avoid pip trying to compile Rust extensions on Android.
+pkg install -y python git bash python-rpds-py python-cryptography
 
 python - <<'PY'
 import sys
@@ -18,7 +19,11 @@ if sys.version_info < (3, 10):
 print("Python", sys.version.split()[0], "OK")
 PY
 
-python -m venv .venv
+# Recreate the venv so it can see Termux's prebuilt native Python packages.
+if [ -d .venv ]; then
+  rm -rf .venv
+fi
+python -m venv --system-site-packages .venv
 .venv/bin/python -m pip install --upgrade pip
 .venv/bin/python -m pip install -r requirements.txt
 
