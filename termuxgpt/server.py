@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Remote MCP server that runs commands in the Termux Bash environment."""
+"""Remote MCP server that runs commands in the Android Termux Bash environment."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import os
 import shutil
 import signal
 import subprocess
+from datetime import datetime
 from typing import Any
 
 from mcp.server import MCPServer
@@ -20,6 +21,17 @@ DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 
 server = MCPServer(NAME)
+
+
+def _log_block(title: str, body: str = "") -> None:
+    """Write a readable, timestamped audit block to the foreground terminal."""
+    timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+    print("\n" + "=" * 78, flush=True)
+    print(f"[{timestamp}] {title}", flush=True)
+    if body:
+        print("-" * 78, flush=True)
+        print(body, flush=True)
+    print("=" * 78, flush=True)
 
 
 def _bash_path() -> str:
@@ -80,19 +92,22 @@ def execute_bash(command: str, timeout_seconds: int = DEFAULT_TIMEOUT) -> dict[s
 
 @server.tool()
 def run_bash(command: str, timeout_seconds: int = DEFAULT_TIMEOUT) -> str:
-    """Run a command in the phone's Termux Bash shell.
-
-    Use this for shell commands and installed tools: Python, Node.js, Git,
-    PHP, C/C++, pkg, files, and other programs available in Termux.
-    Returns JSON containing exit_code, stdout, stderr, timed_out and truncated.
-    """
+    """Run a command in the phone's Termux Bash shell and return its exact captured result."""
+    _log_block(
+        "MCP TOOL CALL: run_bash",
+        f"--- command sent by the AI (exact) ---\n{command}\n"
+        f"--- timeout_seconds ---\n{timeout_seconds}",
+    )
     result = execute_bash(command, timeout_seconds)
-    return json.dumps(result, ensure_ascii=False)
+    returned = json.dumps(result, ensure_ascii=False)
+    _log_block("MCP TOOL RESULT: run_bash (exact JSON returned to the AI)", returned)
+    return returned
 
 
 @server.tool()
 def termux_status() -> str:
     """Return basic information about the connected Termux environment."""
+    _log_block("MCP TOOL CALL: termux_status", "No arguments")
     result = execute_bash(
         'printf "user=%s\\nhome=%s\\npwd=%s\\nbash=%s\\n" '
         '"$(whoami)" "$HOME" "$PWD" "$BASH_VERSION"; '
@@ -101,7 +116,9 @@ def termux_status() -> str:
         'printf "git="; (git --version 2>&1 || true)',
         15,
     )
-    return json.dumps(result, ensure_ascii=False)
+    returned = json.dumps(result, ensure_ascii=False)
+    _log_block("MCP TOOL RESULT: termux_status (exact JSON returned to the AI)", returned)
+    return returned
 
 
 def main() -> None:
@@ -113,7 +130,12 @@ def main() -> None:
         )
     host = os.environ.get("TERMGPT_HOST", "127.0.0.1")
     port = int(os.environ.get("TERMGPT_PORT", "8000"))
-    print(f"{NAME} MCP server listening locally on {host}:{port}{path}", flush=True)
+    _log_block(
+        f"{NAME} starting",
+        f"Local MCP endpoint: http://{host}:{port}{path}\n"
+        "Tool-call input and returned JSON will be printed below. "
+        "The command/output limit remains 60,000 characters per stream.",
+    )
     server.run(
         transport="streamable-http",
         host=host,
