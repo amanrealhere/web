@@ -1,4 +1,4 @@
-name: Compare original and reconstructed UN1CA ZIP contents
+name: Verify UN1CA split release against original archive
 
 on:
   workflow_dispatch:
@@ -15,194 +15,388 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 360
     env:
-      SOURCE_URL: 'https://master.dl.sourceforge.net/project/un1ca-fork/UN1CA_3.2.1%2B-e7c27a04-dirty_20261207_gta8-sign.zip?viasf=1&fid=8db1f80430b4054f&e=1796802255&st=FFz7dZjHrEkgJlU28lFPpQ'
+      SOURCE_URL: 'https://master.dl.sourceforge.net/project/un1ca-fork/UN1CA_3.2.1%2B-e7c27a04-dirty_20261207_gta8-sign.zip?viasf=1&fid=8db1f80430b4054f&e=1796803785&st=_KxZnFOqkimEo4LjBkKIww'
       RELEASE_TAG: UN1CA-3.2.1-e7c27a04-dirty-20261207
       BASE_NAME: UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign
       ORIGINAL_NAME: UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign-original.zip
 
     steps:
-      - name: Download original ZIP and both release volumes
+      - name: Inspect runner storage and remove unneeded preinstalled software
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          report_space() {
+            echo
+            echo "========== DISK SPACE: $1 =========="
+            df -hT "$RUNNER_TEMP"
+            df -B1 --output=source,size,used,avail,pcent,target "$RUNNER_TEMP"
+            echo "Temporary workspace usage:"
+            if [[ -d "$RUNNER_TEMP/un1ca-compare" ]]; then
+              du -xhd1 "$RUNNER_TEMP/un1ca-compare" 2>/dev/null | sort -h
+            else
+              echo "UN1CA workspace not created yet."
+            fi
+            echo "===================================="
+          }
+
+          echo "============================================================"
+          echo "RUNNER INVENTORY BEFORE CLEANUP"
+          echo "============================================================"
+          echo "UTC time: $(date --utc '+%Y-%m-%d %H:%M:%S UTC')"
+          echo "Runner OS: $RUNNER_OS"
+          echo "Runner architecture: $(uname -m)"
+          echo "Kernel: $(uname -sr)"
+          echo "Runner image metadata:"
+          cat /etc/os-release
+          echo
+          echo "Mounted filesystems:"
+          findmnt -T "$RUNNER_TEMP" || true
+          echo
+          echo "Block devices:"
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS || true
+          report_space "INITIAL"
+          echo
+          echo "Disk usage by top-level filesystem directory (same filesystem only):"
+          sudo du -xhd1 / 2>/dev/null | sort -h || true
+          echo
+          echo "Disk usage in likely large runner-image locations:"
+          for path in /opt /usr/local /usr/share /var/lib /home/runner; do
+            if [[ -d "$path" ]]; then
+              echo "--- $path ---"
+              sudo du -xhd1 "$path" 2>/dev/null | sort -h | tail -n 30 || true
+            fi
+          done
+          echo
+          echo "Top-level directory tree (directories, maximum depth 2):"
+          sudo find / -xdev -maxdepth 2 -type d -print 2>/dev/null | sort | head -n 500
+          echo
+          echo "Required command locations before cleanup:"
+          for command_name in bash curl zip unzip python3 sha256sum awk stat df du findmnt lsblk file; do
+            command -v "$command_name" || true
+          done
+
+          echo
+          echo "============================================================"
+          echo "CLEANUP: removing only runner components not needed by this job"
+          echo "============================================================"
+          echo "This is an ephemeral GitHub-hosted VM. No repository files or release assets are touched."
+
+          remove_path() {
+            local path="$1"
+            if [[ -e "$path" ]]; then
+              echo "[REMOVE] $path"
+              sudo rm -rf --one-file-system "$path"
+            else
+              echo "[SKIP] Not present: $path"
+            fi
+          }
+
+          # SDKs/toolchains not used by this workflow.
+          remove_path /usr/local/lib/android
+          remove_path /usr/local/share/android-sdk
+          remove_path /opt/android-sdk
+          remove_path /usr/share/dotnet
+          remove_path /usr/local/.ghcup
+          remove_path /home/runner/.ghcup
+          remove_path /usr/local/swift
+          remove_path /usr/share/swift
+          remove_path /usr/local/share/powershell
+
+          # Remove pre-cached language toolchains only after verifying this job's
+          # required executables are system binaries outside the tool-cache.
+          TOOL_CACHE="${AGENT_TOOLSDIRECTORY:-/opt/hostedtoolcache}"
+          PYTHON_BIN="$(readlink -f "$(command -v python3)")"
+          echo "Resolved python3: $PYTHON_BIN"
+          echo "Tool cache candidate: $TOOL_CACHE"
+          case "$PYTHON_BIN" in
+            "$TOOL_CACHE"/*)
+              echo "::error::python3 resolves inside the hosted tool cache; refusing to remove it."
+              exit 1
+              ;;
+          esac
+          for command_name in curl zip unzip sha256sum awk stat df du findmnt lsblk file; do
+            resolved="$(readlink -f "$(command -v "$command_name")")"
+            case "$resolved" in
+              "$TOOL_CACHE"/*)
+                echo "::error::$command_name resolves inside the hosted tool cache; refusing to remove it."
+                exit 1
+                ;;
+            esac
+          done
+          remove_path "$TOOL_CACHE"
+
+          # Remove disposable Docker image/container/cache data if Docker is present.
+          if command -v docker >/dev/null 2>&1; then
+            echo "[CLEAN] Docker images, stopped containers, networks, build cache and volumes."
+            docker system df || true
+            docker system prune --all --force --volumes || true
+            docker buildx prune --all --force || true
+          else
+            echo "[SKIP] Docker is not installed."
+          fi
+
+          # Clear downloaded apt package archives; do not uninstall system packages.
+          if command -v apt-get >/dev/null 2>&1; then
+            echo "[CLEAN] apt package download cache."
+            sudo apt-get clean
+          fi
+
+          echo
+          echo "Required commands after cleanup:"
+          for command_name in bash curl zip unzip python3 sha256sum awk stat df du findmnt lsblk file; do
+            printf '%-12s ' "$command_name"
+            command -v "$command_name"
+          done
+          report_space "AFTER RUNNER CLEANUP"
+
+      - name: Download original ZIP and both GitHub release volumes
         shell: bash
         run: |
           set -euo pipefail
           WORK="$RUNNER_TEMP/un1ca-compare"
           mkdir -p "$WORK"
+
+          report_space() {
+            echo
+            echo "========== DISK SPACE: $1 =========="
+            df -hT "$RUNNER_TEMP"
+            df -B1 --output=source,size,used,avail,pcent,target "$RUNNER_TEMP"
+            du -xhd1 "$WORK" 2>/dev/null | sort -h || true
+            echo "===================================="
+          }
+
           echo "============================================================"
-          echo "UN1CA ORIGINAL VS RELEASE-SPLIT ARCHIVE COMPARISON"
+          echo "DOWNLOAD PHASE"
           echo "============================================================"
-          echo "SourceForge URL (full, unredacted):"
+          echo "SourceForge URL (full and unredacted):"
           printf '%s\n' "$SOURCE_URL"
-          echo "GitHub release tag: $RELEASE_TAG"
+          echo "GitHub release: $RELEASE_TAG"
           echo "Archive base name: $BASE_NAME"
-          echo "Temporary work directory: $WORK"
           echo "No files will be uploaded as workflow artifacts or committed."
-          echo "All downloaded/extracted data is confined to this temporary runner."
-          echo "Started: $(date --utc '+%Y-%m-%d %H:%M:%S UTC')"
-          echo
+          report_space "BEFORE DOWNLOADS"
 
           ORIGINAL="$WORK/$ORIGINAL_NAME"
           PART1="$WORK/$BASE_NAME.z01"
           PART2="$WORK/$BASE_NAME.zip"
 
-          echo "[DOWNLOAD 1/3] Downloading original SourceForge ZIP."
+          echo "[1/3] Downloading original SourceForge ZIP."
           curl --fail --location --retry 3 --retry-all-errors \
             --connect-timeout 30 --max-time 21600 --show-error --progress-bar \
             --output "$ORIGINAL" "$SOURCE_URL"
           test -s "$ORIGINAL"
-          echo "Original download complete:"
-          stat --printf='Name: %n\nBytes: %s\n' "$ORIGINAL"
+          stat --printf='Original file: %n\nExact bytes: %s\n' "$ORIGINAL"
           sha256sum "$ORIGINAL"
-          echo
+          report_space "AFTER ORIGINAL ZIP DOWNLOAD"
 
-          echo "[DOWNLOAD 2/3] Downloading release volume .z01."
+          echo "[2/3] Downloading GitHub release .z01."
           URL1="https://github.com/amanrealhere/web/releases/download/$RELEASE_TAG/$BASE_NAME.z01"
-          printf 'Release asset URL: %s\n' "$URL1"
+          printf 'Full release asset URL: %s\n' "$URL1"
           curl --fail --location --retry 3 --retry-all-errors \
             --connect-timeout 30 --max-time 21600 --show-error --progress-bar \
             --output "$PART1" "$URL1"
           test -s "$PART1"
-          stat --printf='Name: %n\nBytes: %s\n' "$PART1"
+          stat --printf='Split volume: %n\nExact bytes: %s\n' "$PART1"
           sha256sum "$PART1"
-          echo
+          report_space "AFTER Z01 DOWNLOAD"
 
-          echo "[DOWNLOAD 3/3] Downloading release volume .zip."
+          echo "[3/3] Downloading GitHub release .zip final volume."
           URL2="https://github.com/amanrealhere/web/releases/download/$RELEASE_TAG/$BASE_NAME.zip"
-          printf 'Release asset URL: %s\n' "$URL2"
+          printf 'Full release asset URL: %s\n' "$URL2"
           curl --fail --location --retry 3 --retry-all-errors \
             --connect-timeout 30 --max-time 21600 --show-error --progress-bar \
             --output "$PART2" "$URL2"
           test -s "$PART2"
-          stat --printf='Name: %n\nBytes: %s\n' "$PART2"
+          stat --printf='Split volume: %n\nExact bytes: %s\n' "$PART2"
           sha256sum "$PART2"
-          echo
-          echo "All three downloads completed."
+          report_space "AFTER ALL DOWNLOADS"
 
-      - name: Merge split volumes and compare raw ZIP hashes
+      - name: Reassemble outer split ZIP and extract the nested original ZIP
         shell: bash
         run: |
           set -euo pipefail
           WORK="$RUNNER_TEMP/un1ca-compare"
           ORIGINAL="$WORK/$ORIGINAL_NAME"
+          PART1="$WORK/$BASE_NAME.z01"
           PART2="$WORK/$BASE_NAME.zip"
-          MERGED="$WORK/$BASE_NAME-reassembled.zip"
+          OUTER="$WORK/$BASE_NAME-reassembled-outer.zip"
+          INNER="$WORK/$BASE_NAME-reassembled-inner.zip"
+
+          report_space() {
+            echo
+            echo "========== DISK SPACE: $1 =========="
+            df -hT "$RUNNER_TEMP"
+            df -B1 --output=source,size,used,avail,pcent,target "$RUNNER_TEMP"
+            du -xhd1 "$WORK" 2>/dev/null | sort -h || true
+            echo "===================================="
+          }
 
           echo "============================================================"
-          echo "[MERGE] Reassembling the GitHub release split archive"
+          echo "[MERGE] Reassemble the two GitHub split volumes"
           echo "============================================================"
-          echo "Working directory contents before merge:"
-          ls -lah "$WORK"
+          ls -lh "$PART1" "$PART2"
+          echo "Command: zip -s 0 \"$PART2\" --out \"$OUTER\""
+          zip -s 0 "$PART2" --out "$OUTER"
+          test -s "$OUTER"
+          stat --printf='Reassembled outer ZIP: %n\nExact bytes: %s\n' "$OUTER"
+          file "$OUTER"
+          report_space "AFTER OUTER ZIP MERGE"
+
+          echo "[OUTER ZIP TEST] Testing the reassembled split-volume container."
+          unzip -tq "$OUTER"
+          echo "Outer ZIP integrity: PASS"
           echo
-          echo "Command: zip -s 0 \"$PART2\" --out \"$MERGED\""
-          zip -s 0 "$PART2" --out "$MERGED"
-          test -s "$MERGED"
+
+          echo "[NESTED ZIP DISCOVERY] Locate exactly one ZIP file inside the outer archive."
+          INNER_MEMBER="$(python3 - "$OUTER" <<'PY'
+          import sys, zipfile
+          from pathlib import PurePosixPath
+
+          archive = sys.argv[1]
+          with zipfile.ZipFile(archive) as z:
+              candidates = []
+              for info in z.infolist():
+                  name = info.filename
+                  p = PurePosixPath(name)
+                  if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]):
+                      raise SystemExit(f"Unsafe outer-archive member path: {name!r}")
+                  if not info.is_dir() and name.lower().endswith(".zip"):
+                      candidates.append(name)
+              print(f"ZIP files discovered inside outer archive: {len(candidates)}", file=sys.stderr)
+              for name in candidates:
+                  print(f"  Nested ZIP member: {name}", file=sys.stderr)
+              if len(candidates) != 1:
+                  raise SystemExit(f"Expected exactly one nested ZIP, found {len(candidates)}")
+              print(candidates[0])
+          PY
+          )"
+          printf 'Selected nested ZIP member: %s\n' "$INNER_MEMBER"
           echo
-          echo "Merged archive details:"
-          stat --printf='Name: %n\nExact size: %s bytes\n' "$MERGED"
-          file "$MERGED"
+
+          echo "[NESTED ZIP EXTRACTION] Extracting the nested ZIP as raw bytes."
+          echo "Command: unzip -p outer.zip nested-member > inner.zip"
+          unzip -p "$OUTER" "$INNER_MEMBER" > "$INNER"
+          test -s "$INNER"
+          stat --printf='Nested ZIP: %n\nExact bytes: %s\n' "$INNER"
+          file "$INNER"
+          report_space "AFTER NESTED ZIP EXTRACTION"
+
+          echo "[INNER ZIP TEST] Testing the extracted nested archive."
+          unzip -tq "$INNER"
+          echo "Nested ZIP integrity: PASS"
           echo
-          echo "[RAW ZIP TEST] Testing original ZIP."
-          unzip -tq "$ORIGINAL"
-          echo "Original ZIP integrity: PASS"
-          echo
-          echo "[RAW ZIP TEST] Testing reassembled ZIP."
-          unzip -tq "$MERGED"
-          echo "Reassembled ZIP integrity: PASS"
-          echo
+
           echo "============================================================"
-          echo "[RAW SHA-256] Comparing complete ZIP byte streams"
+          echo "[RAW HASH COMPARISON] SourceForge original vs nested release ZIP"
           echo "============================================================"
           ORIGINAL_HASH="$(sha256sum "$ORIGINAL" | awk '{print $1}')"
-          MERGED_HASH="$(sha256sum "$MERGED" | awk '{print $1}')"
+          INNER_HASH="$(sha256sum "$INNER" | awk '{print $1}')"
           ORIGINAL_SIZE="$(stat -c '%s' "$ORIGINAL")"
-          MERGED_SIZE="$(stat -c '%s' "$MERGED")"
-          printf 'Original ZIP size:       %s bytes\n' "$ORIGINAL_SIZE"
-          printf 'Reassembled ZIP size:    %s bytes\n' "$MERGED_SIZE"
-          printf 'Original ZIP SHA-256:    %s\n' "$ORIGINAL_HASH"
-          printf 'Reassembled ZIP SHA-256: %s\n' "$MERGED_HASH"
-          if [[ "$ORIGINAL_HASH" == "$MERGED_HASH" ]]; then
-            echo "Raw ZIP hash comparison: MATCH"
+          INNER_SIZE="$(stat -c '%s' "$INNER")"
+          printf 'SourceForge original size: %s bytes\n' "$ORIGINAL_SIZE"
+          printf 'Nested release ZIP size:   %s bytes\n' "$INNER_SIZE"
+          printf 'SourceForge original SHA-256: %s\n' "$ORIGINAL_HASH"
+          printf 'Nested release ZIP SHA-256:   %s\n' "$INNER_HASH"
+          if [[ "$ORIGINAL_HASH" == "$INNER_HASH" ]]; then
+            echo "RAW INNER ZIP HASH: MATCH"
           else
-            echo "Raw ZIP hash comparison: DIFFERENT (continuing to compare extracted contents)"
+            echo "::warning::RAW INNER ZIP HASH: DIFFERENT; continuing with extracted-content comparison."
           fi
           {
-            echo "## Raw ZIP comparison"
-            echo "- Original size: $ORIGINAL_SIZE bytes"
-            echo "- Reassembled size: $MERGED_SIZE bytes"
-            echo "- Original SHA-256: $ORIGINAL_HASH"
-            echo "- Reassembled SHA-256: $MERGED_HASH"
-            echo "- Raw ZIP hashes: $([[ "$ORIGINAL_HASH" == "$MERGED_HASH" ]] && echo MATCH || echo DIFFERENT)"
+            echo "## Raw inner ZIP comparison"
+            echo "- SourceForge original size: $ORIGINAL_SIZE bytes"
+            echo "- Nested release ZIP size: $INNER_SIZE bytes"
+            echo "- SourceForge original SHA-256: $ORIGINAL_HASH"
+            echo "- Nested release ZIP SHA-256: $INNER_HASH"
+            echo "- Raw inner ZIP hashes: $([[ "$ORIGINAL_HASH" == "$INNER_HASH" ]] && echo MATCH || echo DIFFERENT)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Extract both archives and compare directory trees and file hashes
+          echo
+          echo "[SPACE CLEANUP] Removing split volumes and outer wrapper; retaining original and extracted inner ZIP."
+          rm -f "$PART1" "$PART2" "$OUTER"
+          report_space "AFTER REMOVING SPLIT VOLUMES AND OUTER WRAPPER"
+
+      - name: Extract original and nested ZIPs and compare all paths and file hashes
         shell: bash
         run: |
           set -euo pipefail
           WORK="$RUNNER_TEMP/un1ca-compare"
           ORIGINAL="$WORK/$ORIGINAL_NAME"
-          MERGED="$WORK/$BASE_NAME-reassembled.zip"
+          INNER="$WORK/$BASE_NAME-reassembled-inner.zip"
           ORIGINAL_DIR="$WORK/extracted-original"
-          MERGED_DIR="$WORK/extracted-reassembled"
+          INNER_DIR="$WORK/extracted-release"
+
+          report_space() {
+            echo
+            echo "========== DISK SPACE: $1 =========="
+            df -hT "$RUNNER_TEMP"
+            df -B1 --output=source,size,used,avail,pcent,target "$RUNNER_TEMP"
+            du -xhd1 "$WORK" 2>/dev/null | sort -h || true
+            echo "===================================="
+          }
 
           echo "============================================================"
-          echo "[EXTRACTION] Validate archive paths before extracting"
+          echo "[EXTRACT 1/2] Validate and extract SourceForge original ZIP"
           echo "============================================================"
-          python3 - "$ORIGINAL" "$MERGED" <<'PY'
+          python3 - "$ORIGINAL" "$INNER" <<'PY'
           import sys, zipfile
           from pathlib import PurePosixPath
 
           for archive in sys.argv[1:]:
-              print(f"Inspecting ZIP member paths: {archive}")
+              print(f"Checking member paths: {archive}")
               with zipfile.ZipFile(archive) as z:
-                  names = z.namelist()
-                  for name in names:
-                      p = PurePosixPath(name)
+                  for info in z.infolist():
+                      p = PurePosixPath(info.filename)
                       if p.is_absolute() or ".." in p.parts or (p.parts and ":" in p.parts[0]):
-                          raise SystemExit(f"UNSAFE ZIP PATH: {name!r}")
-                  print(f"  Safe member paths: {len(names)}")
+                          raise SystemExit(f"Unsafe ZIP member path: {info.filename!r}")
+                  print(f"  Safe members: {len(z.infolist())}")
           PY
-
-          mkdir -p "$ORIGINAL_DIR" "$MERGED_DIR"
-          echo "[EXTRACT 1/2] Extracting original SourceForge ZIP."
-          echo "Command: unzip -q original.zip -d extracted-original"
+          mkdir -p "$ORIGINAL_DIR" "$INNER_DIR"
+          unzip -tq "$ORIGINAL"
           unzip -q "$ORIGINAL" -d "$ORIGINAL_DIR"
           echo "Original extraction completed."
+          rm -f "$ORIGINAL"
+          report_space "AFTER ORIGINAL EXTRACTION AND ZIP DELETION"
+
           echo
-          echo "[EXTRACT 2/2] Extracting reassembled GitHub release ZIP."
-          echo "Command: unzip -q reassembled.zip -d extracted-reassembled"
-          unzip -q "$MERGED" -d "$MERGED_DIR"
-          echo "Reassembled extraction completed."
+          echo "[EXTRACT 2/2] Extract nested ZIP from the reconstructed release."
+          unzip -tq "$INNER"
+          unzip -q "$INNER" -d "$INNER_DIR"
+          echo "Nested release ZIP extraction completed."
+          rm -f "$INNER"
+          report_space "AFTER NESTED ZIP EXTRACTION AND ZIP DELETION"
+
           echo
-          echo "Extracted directory sizes:"
-          du -sh "$ORIGINAL_DIR" "$MERGED_DIR"
+          echo "Extracted tree sizes:"
+          du -sh "$ORIGINAL_DIR" "$INNER_DIR"
           echo
 
           echo "============================================================"
-          echo "[TREE + CONTENT COMPARISON] Comparing paths and SHA-256"
+          echo "[TREE + FILE HASH COMPARISON]"
           echo "============================================================"
-          python3 - "$ORIGINAL_DIR" "$MERGED_DIR" <<'PY'
-          import hashlib, os, stat, sys
+          python3 - "$ORIGINAL_DIR" "$INNER_DIR" <<'PY'
+          import hashlib, os, sys
 
           left, right = sys.argv[1:3]
 
           def inventory(root):
               dirs, files = set(), {}
               for current, dirnames, filenames in os.walk(root, followlinks=False):
-                  relbase = os.path.relpath(current, root)
-                  if relbase != ".":
-                      dirs.add(relbase.replace(os.sep, "/"))
+                  dirnames.sort()
+                  filenames.sort()
                   for name in list(dirnames):
                       full = os.path.join(current, name)
                       rel = os.path.relpath(full, root).replace(os.sep, "/")
                       if os.path.islink(full):
                           dirnames.remove(name)
-                          files[rel] = ("symlink", os.readlink(full).encode())
+                          files[rel] = ("symlink", os.fsencode(os.readlink(full)))
                       else:
                           dirs.add(rel)
                   for name in filenames:
                       full = os.path.join(current, name)
                       rel = os.path.relpath(full, root).replace(os.sep, "/")
                       if os.path.islink(full):
-                          files[rel] = ("symlink", os.readlink(full).encode())
+                          files[rel] = ("symlink", os.fsencode(os.readlink(full)))
                       elif os.path.isfile(full):
                           files[rel] = ("file", full)
                       else:
@@ -224,10 +418,10 @@ jobs:
 
           ld, lf = inventory(left)
           rd, rf = inventory(right)
-          print(f"Original extracted directories: {len(ld)}")
-          print(f"Reassembled extracted directories: {len(rd)}")
-          print(f"Original extracted files: {len(lf)}")
-          print(f"Reassembled extracted files: {len(rf)}")
+          print(f"Original directories: {len(ld)}")
+          print(f"Release directories:  {len(rd)}")
+          print(f"Original files:       {len(lf)}")
+          print(f"Release files:        {len(rf)}")
 
           only_ld, only_rd = sorted(ld-rd), sorted(rd-ld)
           only_lf, only_rf = sorted(set(lf)-set(rf)), sorted(set(rf)-set(lf))
@@ -237,62 +431,63 @@ jobs:
               if lf[path][0] != rf[path][0] or lh != rh:
                   changed.append((path, lf[path][0], lh, rf[path][0], rh))
 
-          print("\nDirectory paths only in original:")
-          for x in only_ld: print(f"  {x}")
-          print("Directory paths only in reassembled:")
-          for x in only_rd: print(f"  {x}")
-          print("File paths only in original:")
-          for x in only_lf: print(f"  {x}")
-          print("File paths only in reassembled:")
-          for x in only_rf: print(f"  {x}")
-          print("Files with differing type or SHA-256:")
+          print("\nDirectories only in original:")
+          for path in only_ld: print(f"  {path}")
+          print("Directories only in release:")
+          for path in only_rd: print(f"  {path}")
+          print("Files only in original:")
+          for path in only_lf: print(f"  {path}")
+          print("Files only in release:")
+          for path in only_rf: print(f"  {path}")
+          print("Files with different type or content hash:")
           for path, lt, lh, rt, rh in changed:
               print(f"  {path}")
-              print(f"    original:    type={lt} sha256={lh}")
-              print(f"    reassembled: type={rt} sha256={rh}")
+              print(f"    original: type={lt} sha256={lh}")
+              print(f"    release:  type={rt} sha256={rh}")
 
           same = not (only_ld or only_rd or only_lf or only_rf or changed)
-          print("\nEXTRACTED DIRECTORY/TREE AND FILE-CONTENT RESULT: " +
+          print("\nEXTRACTED DIRECTORY TREE + FILE CONTENT RESULT: " +
                 ("MATCH" if same else "DIFFERENT"))
           with open(os.path.join(os.environ["RUNNER_TEMP"], "un1ca-tree-match"), "w") as f:
               f.write("true" if same else "false")
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write("\n## Extracted tree and file-content comparison\n")
+              f.write("\n## Extracted directory and file-content comparison\n")
               f.write(f"- Original directories/files: {len(ld)} / {len(lf)}\n")
-              f.write(f"- Reassembled directories/files: {len(rd)} / {len(rf)}\n")
+              f.write(f"- Release directories/files: {len(rd)} / {len(rf)}\n")
               f.write(f"- Directory path differences: {len(only_ld) + len(only_rd)}\n")
               f.write(f"- File path differences: {len(only_lf) + len(only_rf)}\n")
               f.write(f"- File content/type differences: {len(changed)}\n")
               f.write(f"- Result: {'MATCH' if same else 'DIFFERENT'}\n")
           PY
+          report_space "AFTER TREE AND FILE HASH COMPARISON"
 
-          echo
-          echo "Tree comparison completed. Final pass/fail is determined by the normalized re-ZIP SHA-256 comparison."
-
-      - name: Re-ZIP both extracted trees with identical deterministic settings and decide result
+      - name: Create identical canonical ZIPs and decide final result
         shell: bash
         run: |
           set -euo pipefail
           WORK="$RUNNER_TEMP/un1ca-compare"
           ORIGINAL_DIR="$WORK/extracted-original"
-          MERGED_DIR="$WORK/extracted-reassembled"
+          INNER_DIR="$WORK/extracted-release"
           ORIGINAL_CANON="$WORK/original-normalized.zip"
-          MERGED_CANON="$WORK/reassembled-normalized.zip"
+          RELEASE_CANON="$WORK/release-normalized.zip"
+
+          report_space() {
+            echo
+            echo "========== DISK SPACE: $1 =========="
+            df -hT "$RUNNER_TEMP"
+            df -B1 --output=source,size,used,avail,pcent,target "$RUNNER_TEMP"
+            du -xhd1 "$WORK" 2>/dev/null | sort -h || true
+            echo "===================================="
+          }
 
           echo "============================================================"
-          echo "[CANONICAL RE-ZIP] Identical settings for both extracted trees"
+          echo "[CANONICAL RE-ZIP] Both extracted trees use identical settings"
           echo "============================================================"
-          echo "Both trees will be archived with the same Python zipfile procedure:"
-          echo "  - ZIP format"
-          echo "  - ZIP_STORED (no compression)"
-          echo "  - Relative paths, sorted lexicographically"
-          echo "  - Explicit directory entries"
-          echo "  - Fixed timestamp: 1980-01-01 00:00:00"
-          echo "  - Normalized Unix file and directory modes"
-          echo "  - No extra fields, comments, or archive comment"
-          echo "  - Same streaming write implementation"
-          echo "This intentionally normalizes ZIP metadata so the hashes test the extracted tree payload and paths."
-          echo
+          echo "ZIP_STORED (no compression); sorted relative paths; explicit directory entries;"
+          echo "fixed timestamp 1980-01-01 00:00:00; normalized Unix modes;"
+          echo "no extra fields/comments; ZIP64 enabled; identical Python zipfile writer."
+          echo "Canonical archives are created one at a time and deleted immediately after hashing."
+          report_space "BEFORE CANONICAL RE-ZIP"
 
           cat > "$WORK/canonical_zip.py" <<'PY'
           import os, stat, sys, zipfile
@@ -300,24 +495,26 @@ jobs:
           root, output = sys.argv[1:3]
           root = os.path.abspath(root)
           entries = []
+
           for current, dirnames, filenames in os.walk(root, followlinks=False):
               dirnames.sort()
               filenames.sort()
-              relbase = os.path.relpath(current, root)
-              if relbase != ".":
-                  entries.append((relbase.replace(os.sep, "/") + "/", "dir", current))
               for name in list(dirnames):
                   full = os.path.join(current, name)
                   if os.path.islink(full):
-                      raise SystemExit(f"Refusing symlink directory during canonical ZIP: {full}")
-                  rel = os.path.relpath(full, root).replace(os.sep, "/") + "/"
-                  entries.append((rel, "dir", full))
+                      dirnames.remove(name)
+                      rel = os.path.relpath(full, root).replace(os.sep, "/")
+                      entries.append((rel, "symlink", full))
+                  else:
+                      rel = os.path.relpath(full, root).replace(os.sep, "/") + "/"
+                      entries.append((rel, "dir", full))
               for name in filenames:
                   full = os.path.join(current, name)
+                  rel = os.path.relpath(full, root).replace(os.sep, "/")
                   if os.path.islink(full):
-                      entries.append((os.path.relpath(full, root).replace(os.sep, "/"), "symlink", full))
+                      entries.append((rel, "symlink", full))
                   elif os.path.isfile(full):
-                      entries.append((os.path.relpath(full, root).replace(os.sep, "/"), "file", full))
+                      entries.append((rel, "file", full))
                   else:
                       raise SystemExit(f"Unsupported filesystem object: {full}")
 
@@ -339,62 +536,63 @@ jobs:
                       z.writestr(info, b"")
                   elif kind == "symlink":
                       info.external_attr = (stat.S_IFLNK | 0o777) << 16
-                      z.writestr(info, os.readlink(full).encode())
+                      z.writestr(info, os.fsencode(os.readlink(full)))
                   else:
                       info.external_attr = (stat.S_IFREG | 0o644) << 16
-                      with open(full, "rb") as src, z.open(info, "w") as dst:
+                      with open(full, "rb") as src, z.open(info, "w", force_zip64=True) as dst:
                           while True:
                               block = src.read(8 * 1024 * 1024)
                               if not block:
                                   break
                               dst.write(block)
+
           print(f"Created canonical ZIP: {output}")
           print(f"Entries written: {len(seen)}")
           PY
 
-          echo "[RE-ZIP 1/2] Creating canonical ZIP from original extraction."
+          echo "[CANONICAL 1/2] Re-ZIP original extraction."
           python3 "$WORK/canonical_zip.py" "$ORIGINAL_DIR" "$ORIGINAL_CANON"
-          stat --printf='Original canonical ZIP size: %s bytes\n' "$ORIGINAL_CANON"
+          stat --printf='Original canonical ZIP exact bytes: %s\n' "$ORIGINAL_CANON"
           ORIGINAL_CANON_HASH="$(sha256sum "$ORIGINAL_CANON" | awk '{print $1}')"
           echo "Original canonical ZIP SHA-256: $ORIGINAL_CANON_HASH"
           rm -f "$ORIGINAL_CANON"
-          echo "Removed first temporary canonical ZIP after hashing to conserve runner disk space."
-          echo
+          report_space "AFTER ORIGINAL CANONICAL ZIP HASH AND DELETION"
 
-          echo "[RE-ZIP 2/2] Creating canonical ZIP from reassembled extraction."
-          python3 "$WORK/canonical_zip.py" "$MERGED_DIR" "$MERGED_CANON"
-          stat --printf='Reassembled canonical ZIP size: %s bytes\n' "$MERGED_CANON"
-          MERGED_CANON_HASH="$(sha256sum "$MERGED_CANON" | awk '{print $1}')"
-          echo "Reassembled canonical ZIP SHA-256: $MERGED_CANON_HASH"
-          rm -f "$MERGED_CANON"
-          echo "Removed second temporary canonical ZIP after hashing."
-          echo
+          echo "[CANONICAL 2/2] Re-ZIP release extraction."
+          python3 "$WORK/canonical_zip.py" "$INNER_DIR" "$RELEASE_CANON"
+          stat --printf='Release canonical ZIP exact bytes: %s\n' "$RELEASE_CANON"
+          RELEASE_CANON_HASH="$(sha256sum "$RELEASE_CANON" | awk '{print $1}')"
+          echo "Release canonical ZIP SHA-256: $RELEASE_CANON_HASH"
+          rm -f "$RELEASE_CANON"
+          report_space "AFTER RELEASE CANONICAL ZIP HASH AND DELETION"
 
-          echo "============================================================"
-          echo "[FINAL DECISION] Canonical re-ZIP SHA-256 comparison"
-          echo "============================================================"
-          printf 'Original extracted tree canonical SHA-256:    %s\n' "$ORIGINAL_CANON_HASH"
-          printf 'Reassembled extracted tree canonical SHA-256: %s\n' "$MERGED_CANON_HASH"
           TREE_MATCH="$(cat "$RUNNER_TEMP/un1ca-tree-match")"
-          if [[ "$ORIGINAL_CANON_HASH" == "$MERGED_CANON_HASH" ]]; then
+          echo
+          echo "============================================================"
+          echo "[FINAL DECISION]"
+          echo "============================================================"
+          printf 'Original canonical SHA-256: %s\n' "$ORIGINAL_CANON_HASH"
+          printf 'Release canonical SHA-256:  %s\n' "$RELEASE_CANON_HASH"
+          printf 'Extracted tree comparison:  %s\n' "$TREE_MATCH"
+
+          if [[ "$ORIGINAL_CANON_HASH" == "$RELEASE_CANON_HASH" && "$TREE_MATCH" == "true" ]]; then
             echo "FINAL RESULT: PASS"
-            echo "Both extracted trees produce byte-identical ZIPs under the exact same normalized settings."
+            echo "The original and release payloads have matching directory trees and file contents."
+            echo "Their deterministic canonical ZIP SHA-256 hashes also match."
             {
               echo "## FINAL RESULT: PASS"
               echo "- Original canonical SHA-256: $ORIGINAL_CANON_HASH"
-              echo "- Reassembled canonical SHA-256: $MERGED_CANON_HASH"
-              echo "- Canonical ZIP hashes: MATCH"
-              echo "- Extracted tree comparison: $TREE_MATCH"
+              echo "- Release canonical SHA-256: $RELEASE_CANON_HASH"
+              echo "- Extracted tree and file hashes: MATCH"
             } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "::error::FINAL RESULT: FAIL"
-            echo "The canonical ZIP hashes differ."
+            echo "The extracted trees or their canonical ZIP hashes differ."
             {
               echo "## FINAL RESULT: FAIL"
               echo "- Original canonical SHA-256: $ORIGINAL_CANON_HASH"
-              echo "- Reassembled canonical SHA-256: $MERGED_CANON_HASH"
-              echo "- Canonical ZIP hashes: DIFFERENT"
-              echo "- Extracted tree comparison: $TREE_MATCH"
+              echo "- Release canonical SHA-256: $RELEASE_CANON_HASH"
+              echo "- Extracted tree and file hashes: $TREE_MATCH"
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
@@ -403,7 +601,10 @@ jobs:
         if: always()
         shell: bash
         run: |
+          set -euo pipefail
           echo "Cleaning temporary UN1CA comparison data from the ephemeral runner."
           rm -rf "$RUNNER_TEMP/un1ca-compare"
           rm -f "$RUNNER_TEMP/un1ca-tree-match"
           echo "Temporary comparison data cleanup complete."
+          df -hT "$RUNNER_TEMP"
+          df -B1 --output=source,size,used,avail,pcent,target "$RUNNER_TEMP"
