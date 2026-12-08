@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       download_url:
-        description: "Fresh SourceForge download URL (signed links expire)"
-        required: true
+        description: "Fresh SourceForge URL (leave blank if SOURCEFORGE_DOWNLOAD_URL secret is configured)"
+        required: false
         type: string
       release_tag:
         description: "Tag for the release containing all split parts"
@@ -27,7 +27,7 @@ jobs:
     steps:
       - name: Validate inputs
         env:
-          DOWNLOAD_URL: ${{ inputs.download_url }}
+          DOWNLOAD_URL: ${{ secrets.SOURCEFORGE_DOWNLOAD_URL || inputs.download_url }}
           RELEASE_TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
@@ -38,24 +38,24 @@ jobs:
           raw = os.environ["DOWNLOAD_URL"].strip()
           parsed = urlparse(raw)
           if parsed.scheme != "https" or not parsed.hostname:
-              raise SystemExit("The download URL must be a valid HTTPS URL.")
+              raise SystemExit("Provide a valid HTTPS SourceForge URL.")
           host = parsed.hostname.lower()
           if host != "sourceforge.net" and not host.endswith(".sourceforge.net"):
-              raise SystemExit("For safety, this workflow only accepts SourceForge HTTPS URLs.")
+              raise SystemExit("For safety, only SourceForge HTTPS URLs are accepted.")
           tag = os.environ["RELEASE_TAG"].strip()
-          if not tag or any(c in tag for c in " \\t\\r\\n"):
+          if not tag or any(c.isspace() for c in tag):
               raise SystemExit("Release tag must be non-empty and contain no whitespace.")
           print("Input validation passed.")
           PY
 
       - name: Download archive
         env:
-          DOWNLOAD_URL: ${{ inputs.download_url }}
+          DOWNLOAD_URL: ${{ secrets.SOURCEFORGE_DOWNLOAD_URL || inputs.download_url }}
         run: |
           set -euo pipefail
           mkdir -p work parts
           archive="work/UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.zip"
-          echo "Downloading SourceForge archive (URL omitted to avoid exposing its signed query string)..."
+          echo "Downloading SourceForge archive (signed URL is not printed)..."
           curl \
             --fail \
             --location \
@@ -84,8 +84,7 @@ jobs:
           zip -s 1800m -0 "parts/$base" "$archive"
           test -n "$(find parts -maxdepth 1 -type f -print -quit)"
           echo "Created split volumes:"
-          find parts -maxdepth 1 -type f -printf '%f %s bytes\\n' | sort -V
-          # Fail if any individual upload part exceeds 1.9 decimal GB.
+          find parts -maxdepth 1 -type f -printf '%f %s bytes\n' | sort -V
           while IFS= read -r -d '' part; do
             size="$(stat -c '%s' "$part")"
             if (( size > 1900000000 )); then
@@ -112,12 +111,14 @@ jobs:
           5. Verify part checksums with: sha256sum -c SHA256SUMS.txt
           All split volumes must be present in the same directory.
           EOF
-          echo "Release tag: $RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          echo "### Split assets" >> "$GITHUB_STEP_SUMMARY"
-          echo 'Each volume is capped at 1,800 MiB.' >> "$GITHUB_STEP_SUMMARY"
-          echo "" >> "$GITHUB_STEP_SUMMARY"
-          find parts -maxdepth 1 -type f -printf '%f — %s bytes\\n' | sort -V >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Release tag: $RELEASE_TAG"
+            echo ""
+            echo "### Split assets"
+            echo "Each volume is capped at 1,800 MiB."
+            echo ""
+            find parts -maxdepth 1 -type f -printf '%f — %s bytes\n' | sort -V
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create or reuse the release and upload all parts
         env:
@@ -126,20 +127,29 @@ jobs:
         run: |
           set -euo pipefail
           if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "Release $RELEASE_TAG already exists; uploading/replacing matching asset names."
+            echo "Release $RELEASE_TAG already exists; removing previous assets from this workflow."
           else
             gh release create "$RELEASE_TAG" \
               --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_TAG" \
-              --notes "SourceForge ZIP split into ZIP-compatible volumes. Download every part, keep the filenames unchanged, then follow README-REASSEMBLE.txt." \
+              --notes "SourceForge ZIP split into ZIP-compatible volumes. Download every part, keep filenames unchanged, then follow README-REASSEMBLE.txt." \
               --latest=false
           fi
-          gh release upload "$RELEASE_TAG" parts/* --repo "$GITHUB_REPOSITORY" --clobber
+
+          while IFS= read -r asset; do
+            case "$asset" in
+              UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.zip*|SHA256SUMS.txt|README-REASSEMBLE.txt)
+                gh release delete-asset "$RELEASE_TAG" "$asset" --repo "$GITHUB_REPOSITORY" --yes
+                ;;
+            esac
+          done < <(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+
+          gh release upload "$RELEASE_TAG" parts/* --repo "$GITHUB_REPOSITORY"
           release_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
           {
             echo ""
             echo "### Published release"
             echo "$release_url"
             echo ""
-            echo "All split volumes and checksum/reassembly instructions are attached to this single release."
+            echo "All split volumes and checksum/reassembly instructions are attached to this release."
           } >> "$GITHUB_STEP_SUMMARY"
