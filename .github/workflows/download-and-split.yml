@@ -1,0 +1,145 @@
+name: Download and split SourceForge ZIP
+
+on:
+  workflow_dispatch:
+    inputs:
+      download_url:
+        description: "Fresh SourceForge download URL (signed links expire)"
+        required: true
+        type: string
+      release_tag:
+        description: "Tag for the release containing all split parts"
+        required: true
+        default: "UN1CA-3.2.1-e7c27a04-dirty-20261207"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sourceforge-split-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  download-split-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Validate inputs
+        env:
+          DOWNLOAD_URL: ${{ inputs.download_url }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from urllib.parse import urlparse
+
+          raw = os.environ["DOWNLOAD_URL"].strip()
+          parsed = urlparse(raw)
+          if parsed.scheme != "https" or not parsed.hostname:
+              raise SystemExit("The download URL must be a valid HTTPS URL.")
+          host = parsed.hostname.lower()
+          if host != "sourceforge.net" and not host.endswith(".sourceforge.net"):
+              raise SystemExit("For safety, this workflow only accepts SourceForge HTTPS URLs.")
+          tag = os.environ["RELEASE_TAG"].strip()
+          if not tag or any(c in tag for c in " \\t\\r\\n"):
+              raise SystemExit("Release tag must be non-empty and contain no whitespace.")
+          print("Input validation passed.")
+          PY
+
+      - name: Download archive
+        env:
+          DOWNLOAD_URL: ${{ inputs.download_url }}
+        run: |
+          set -euo pipefail
+          mkdir -p work parts
+          archive="work/UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.zip"
+          echo "Downloading SourceForge archive (URL omitted to avoid exposing its signed query string)..."
+          curl \
+            --fail \
+            --location \
+            --retry 3 \
+            --retry-all-errors \
+            --connect-timeout 30 \
+            --max-time 21600 \
+            --silent \
+            --show-error \
+            --progress-bar \
+            --output "$archive" \
+            "$DOWNLOAD_URL"
+          test -s "$archive"
+          echo "Downloaded size: $(stat -c '%s bytes' "$archive")"
+          file "$archive"
+          unzip -tq "$archive"
+          echo "ARCHIVE_PATH=$archive" >> "$GITHUB_ENV"
+
+      - name: Create ZIP split volumes (maximum 1,800 MiB each)
+        run: |
+          set -euo pipefail
+          archive="$ARCHIVE_PATH"
+          base="$(basename "$archive")"
+          # ZIP split archives are emitted as .z01, .z02, ... and a final .zip.
+          # 1,800 MiB is below the requested 1.9 GB ceiling and GitHub's 2 GB asset limit.
+          zip -s 1800m -0 "parts/$base" "$archive"
+          test -n "$(find parts -maxdepth 1 -type f -print -quit)"
+          echo "Created split volumes:"
+          find parts -maxdepth 1 -type f -printf '%f %s bytes\\n' | sort -V
+          # Fail if any individual upload part exceeds 1.9 decimal GB.
+          while IFS= read -r -d '' part; do
+            size="$(stat -c '%s' "$part")"
+            if (( size > 1900000000 )); then
+              echo "::error::Part exceeds 1,900,000,000 bytes: $(basename "$part") ($size bytes)"
+              exit 1
+            fi
+          done < <(find parts -maxdepth 1 -type f -print0)
+
+      - name: Create checksums and split instructions
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd parts
+            sha256sum * > SHA256SUMS.txt
+          )
+          cat > parts/README-REASSEMBLE.txt <<'EOF'
+          ZIP split archive reassembly
+          1. Download every volume (.z01, .z02, ... and the final .zip) into one directory.
+          2. Keep all filenames unchanged.
+          3. Reassemble with: zip -s 0 "UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.zip" --out "UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign-full.zip"
+          4. Verify with: unzip -t "UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign-full.zip"
+          5. Verify part checksums with: sha256sum -c SHA256SUMS.txt
+          All split volumes must be present in the same directory.
+          EOF
+          echo "Release tag: $RELEASE_TAG" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### Split assets" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Each volume is capped at 1,800 MiB.' >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          find parts -maxdepth 1 -type f -printf '%f — %s bytes\\n' | sort -V >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create or reuse the release and upload all parts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release $RELEASE_TAG already exists; uploading/replacing matching asset names."
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$RELEASE_TAG" \
+              --notes "SourceForge ZIP split into ZIP-compatible volumes. Download every part, keep the filenames unchanged, then follow README-REASSEMBLE.txt." \
+              --latest=false
+          fi
+          gh release upload "$RELEASE_TAG" parts/* --repo "$GITHUB_REPOSITORY" --clobber
+          release_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+          {
+            echo ""
+            echo "### Published release"
+            echo "$release_url"
+            echo ""
+            echo "All split volumes and checksum/reassembly instructions are attached to this single release."
+          } >> "$GITHUB_STEP_SUMMARY"
