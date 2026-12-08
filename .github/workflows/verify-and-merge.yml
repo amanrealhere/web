@@ -81,8 +81,6 @@ jobs:
 
           ## Split archive verification
 
-          <badge>  <!-- Plain release-note text; no external badge dependency -->
-
           Both published split volumes passed their individual SHA-256 checksums. The volumes were reassembled with Info-ZIP `zip -s 0`, and the merged archive passed `unzip -tq`.
 
           | File | Verified SHA-256 |
