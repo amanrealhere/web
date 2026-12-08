@@ -1,0 +1,114 @@
+name: Verify and merge UN1CA split ZIP
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: un1ca-verify-and-merge
+  cancel-in-progress: false
+
+jobs:
+  verify-merge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: UN1CA-3.2.1-e7c27a04-dirty-20261207
+      PART_Z01: UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.z01
+      PART_ZIP: UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.zip
+      EXPECTED_Z01_SHA256: 6980a5e25b8e4b779a5291aeaee500cd51d6b37384bb962177d2f731de8029e8
+      EXPECTED_ZIP_SHA256: ae521dbf469ba565d286a99ccbe07c0b310cec2e5d38db7fc5807160c77d4a10
+      EXPECTED_MERGED_SHA256: f7c70c809df512f41f3dc99f22a83570a6943d7b51be17f3831c6ed63162d774
+    steps:
+      - name: Download the two release volumes
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/un1ca-verify"
+          gh release download "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" \
+            --pattern "$PART_Z01" \
+            --pattern "$PART_ZIP" \
+            --dir "$RUNNER_TEMP/un1ca-verify"
+          test -s "$RUNNER_TEMP/un1ca-verify/$PART_Z01"
+          test -s "$RUNNER_TEMP/un1ca-verify/$PART_ZIP"
+          ls -lh "$RUNNER_TEMP/un1ca-verify"
+
+      - name: Verify each downloaded volume checksum
+        working-directory: ${{ runner.temp }}/un1ca-verify
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$EXPECTED_Z01_SHA256" "$PART_Z01" | sha256sum --check --strict -
+          printf '%s  %s\n' "$EXPECTED_ZIP_SHA256" "$PART_ZIP" | sha256sum --check --strict -
+
+      - name: Merge the split ZIP volumes
+        working-directory: ${{ runner.temp }}/un1ca-verify
+        run: |
+          set -euo pipefail
+          # The final .zip references the preceding .z01 volume. zip -s 0
+          # joins the split archive into one ordinary ZIP without recompressing it.
+          zip -s 0 "$PART_ZIP" --out merged-full.zip
+          test -s merged-full.zip
+          unzip -tq merged-full.zip
+          echo "Merged archive size: $(stat -c '%s bytes' merged-full.zip)"
+
+      - name: Verify the merged archive checksum
+        working-directory: ${{ runner.temp }}/un1ca-verify
+        run: |
+          set -euo pipefail
+          actual="$(sha256sum merged-full.zip | awk '{print $1}')"
+          echo "Expected merged SHA-256: $EXPECTED_MERGED_SHA256"
+          echo "Actual merged SHA-256:   $actual"
+          if [[ "$actual" != "$EXPECTED_MERGED_SHA256" ]]; then
+            echo "::error::Merged archive SHA-256 does not match the expected value."
+            exit 1
+          fi
+          echo "Merged archive SHA-256 matches."
+
+      - name: Append verification results to the existing release notes
+        run: |
+          set -euo pipefail
+          notes="$RUNNER_TEMP/release-notes.md"
+          marker="<!-- un1ca-merged-archive-sha256:f7c70c809df512f41f3dc99f22a83570a6943d7b51be17f3831c6ed63162d774 -->"
+          gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json body --jq '.body // ""' > "$notes"
+
+          if ! grep -Fq "$marker" "$notes"; then
+            cat >> "$notes" <<'EOF'
+
+          ---
+
+          ## Split archive verification
+
+          <badge>  <!-- Plain release-note text; no external badge dependency -->
+
+          Both published split volumes passed their individual SHA-256 checksums. The volumes were reassembled with Info-ZIP `zip -s 0`, and the merged archive passed `unzip -tq`.
+
+          | File | Verified SHA-256 |
+          |---|---|
+          | `UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.z01` | `6980a5e25b8e4b779a5291aeaee500cd51d6b37384bb962177d2f731de8029e8` |
+          | `UN1CA_3.2.1-e7c27a04-dirty_20261207_gta8-sign.zip` | `ae521dbf469ba565d286a99ccbe07c0b310cec2e5d38db7fc5807160c77d4a10` |
+
+          **Reassembled archive SHA-256:**
+
+          `f7c70c809df512f41f3dc99f22a83570a6943d7b51be17f3831c6ed63162d774`
+
+          **Result:** All checksum and ZIP integrity checks passed. The split release assets are verified and reassemble to the expected archive.
+          EOF
+            printf '\n%s\n' "$marker" >> "$notes"
+          fi
+
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes"
+          echo "Updated release notes: $(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report verification summary
+        run: |
+          {
+            echo "## Verification passed"
+            echo "- Both split-volume SHA-256 checksums matched."
+            echo "- The split ZIP volumes were merged successfully."
+            echo "- The merged archive passed ZIP integrity testing."
+            echo "- The merged SHA-256 matched: `$EXPECTED_MERGED_SHA256`"
+            echo "- Existing GitHub Release notes were updated."
+          } >> "$GITHUB_STEP_SUMMARY"
