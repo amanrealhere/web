@@ -48,7 +48,7 @@ jobs:
               parsed = urlparse(url)
               if parsed.scheme != "https" or not parsed.netloc:
                   raise SystemExit("srv3_url must be a valid HTTPS URL.")
-          if tag and any(c in tag for c in "\\r\\n"):
+          if tag and any(c in tag for c in "\r\n"):
               raise SystemExit("release_tag contains an invalid newline.")
           print("Input validation passed.")
           PY
