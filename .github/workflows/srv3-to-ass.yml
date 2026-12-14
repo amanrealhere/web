@@ -1,0 +1,200 @@
+name: Convert SRV3 to ASS
+
+run-name: ${{ inputs.run_name }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_name:
+        description: "Name shown for this workflow run"
+        required: true
+        type: string
+      srv3_url:
+        description: "Direct HTTPS URL to an SRV3 file (use this OR release_tag)"
+        required: false
+        type: string
+      release_tag:
+        description: "Existing release tag in this repository containing exactly one .srv3 asset (use this OR srv3_url)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: srv3-to-ass-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out this repository
+        uses: actions/checkout@v4
+
+      - name: Validate inputs
+        env:
+          SRV3_URL: ${{ inputs.srv3_url }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import os
+          from urllib.parse import urlparse
+
+          url = os.environ["SRV3_URL"].strip()
+          tag = os.environ["RELEASE_TAG"].strip()
+          if bool(url) == bool(tag):
+              raise SystemExit("Provide exactly one of srv3_url or release_tag.")
+          if url:
+              parsed = urlparse(url)
+              if parsed.scheme != "https" or not parsed.netloc:
+                  raise SystemExit("srv3_url must be a valid HTTPS URL.")
+          if tag and any(c in tag for c in "\\r\\n"):
+              raise SystemExit("release_tag contains an invalid newline.")
+          print("Input validation passed.")
+          PY
+
+      - name: Prepare temporary workspace
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/input" "$RUNNER_TEMP/output" "$RUNNER_TEMP/src"
+
+      - name: Download SRV3 from URL
+        if: ${{ inputs.srv3_url != '' }}
+        env:
+          SRV3_URL: ${{ inputs.srv3_url }}
+        run: |
+          set -euo pipefail
+          filename="$(python3 - <<'PY'
+          import os
+          from urllib.parse import urlparse, unquote
+          name = os.path.basename(unquote(urlparse(os.environ["SRV3_URL"]).path))
+          if not name or name in (".", ".."):
+              name = "subtitle.srv3"
+          if not name.lower().endswith(".srv3"):
+              name += ".srv3"
+          print(name)
+          PY
+          )"
+          curl --fail --location --retry 3 --retry-all-errors \
+            --connect-timeout 30 --max-time 900 \
+            --output "$RUNNER_TEMP/input/$filename" "$SRV3_URL"
+          test -s "$RUNNER_TEMP/input/$filename"
+          echo "SOURCE_FILE=$RUNNER_TEMP/input/$filename" >> "$GITHUB_ENV"
+          echo "SOURCE_NAME=$filename" >> "$GITHUB_ENV"
+
+      - name: Download the only SRV3 asset from an existing release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          assets_json="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json assets)"
+          mapfile -t srv3_assets < <(jq -r '[.assets[].name | select(test("\\.srv3$"; "i"))] | .[]' <<< "$assets_json")
+          if (( ${#srv3_assets[@]} != 1 )); then
+            echo "::error::Release '$RELEASE_TAG' must contain exactly one SRV3 asset; found ${#srv3_assets[@]}."
+            exit 1
+          fi
+          filename="${srv3_assets[0]}"
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "$filename" --dir "$RUNNER_TEMP/input"
+          test -s "$RUNNER_TEMP/input/$filename"
+          echo "SOURCE_FILE=$RUNNER_TEMP/input/$filename" >> "$GITHUB_ENV"
+          echo "SOURCE_NAME=$filename" >> "$GITHUB_ENV"
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Get YTSubConverter source
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/arcusmaximus/YTSubConverter.git "$RUNNER_TEMP/YTSubConverter"
+
+      - name: Build the SRV3-to-ASS converter
+        run: |
+          set -euo pipefail
+          dotnet new console --framework net10.0 --output "$RUNNER_TEMP/converter" --no-restore
+          dotnet add "$RUNNER_TEMP/converter/converter.csproj" reference \
+            "$RUNNER_TEMP/YTSubConverter/YTSubConverter.Shared/YTSubConverter.Shared.csproj"
+          cat > "$RUNNER_TEMP/converter/Program.cs" <<'CS'
+          using System;
+          using System.IO;
+          using YTSubConverter.Shared.Formats;
+
+          if (args.Length != 2)
+          {
+              Console.Error.WriteLine("Usage: converter <input.srv3> <output.ass>");
+              return 2;
+          }
+
+          try
+          {
+              var source = SubtitleDocument.Load(args[0]);
+              var result = SubtitleDocument.Convert(source, ".ass", false);
+              result.Save(args[1]);
+              if (!File.Exists(args[1]) || new FileInfo(args[1]).Length == 0)
+                  throw new InvalidOperationException("The converter produced no ASS output.");
+              Console.WriteLine($"Converted to {args[1]}");
+              return 0;
+          }
+          catch (Exception ex)
+          {
+              Console.Error.WriteLine(ex);
+              return 1;
+          }
+          CS
+          dotnet build "$RUNNER_TEMP/converter/converter.csproj" --configuration Release
+
+      - name: Convert SRV3 to ASS
+        run: |
+          set -euo pipefail
+          output_name="${SOURCE_NAME%.*}.ass"
+          dotnet run --project "$RUNNER_TEMP/converter/converter.csproj" \
+            --configuration Release --no-build -- "$SOURCE_FILE" "$RUNNER_TEMP/output/$output_name"
+          echo "ASS_FILE=$RUNNER_TEMP/output/$output_name" >> "$GITHUB_ENV"
+          echo "ASS_NAME=$output_name" >> "$GITHUB_ENV"
+
+      - name: Publish converted file to the existing release
+        if: ${{ inputs.release_tag != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          gh release upload "$RELEASE_TAG" "$ASS_FILE" \
+            --repo "$GITHUB_REPOSITORY" --clobber
+          release_url="$(gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+          {
+            echo ""
+            echo "## Conversion complete"
+            echo "Source: $SOURCE_NAME"
+            echo "Output: $ASS_NAME"
+            echo "Release: $release_url"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Create run-specific release and upload source plus ASS
+        if: ${{ inputs.srv3_url != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_NAME: ${{ inputs.run_name }}
+        run: |
+          set -euo pipefail
+          release_tag="run-$GITHUB_RUN_ID"
+          gh release create "$release_tag" "$SOURCE_FILE" "$ASS_FILE" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "$RUN_NAME" \
+            --notes "SRV3 source and converted ASS output from GitHub Actions run $GITHUB_RUN_ID." \
+            --latest=false
+          release_url="$(gh release view "$release_tag" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+          {
+            echo ""
+            echo "## Conversion complete"
+            echo "Source: $SOURCE_NAME"
+            echo "Output: $ASS_NAME"
+            echo "Release: $release_url"
+          } >> "$GITHUB_STEP_SUMMARY"
