@@ -18,7 +18,7 @@ jobs:
 
     env:
       VIDEO_URL: https://youtu.be/L2OJFqs8bUk
-      VIDEO_FORMAT: "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[vcodec^=avc1][acodec^=mp4a]"
+      VIDEO_FORMAT: "bv[vcodec^=avc1]+ba[acodec^=mp4a]/b[vcodec^=avc1][acodec^=mp4a]"
       OUTPUT_FILE: lauriewired-av1.mp4
 
     steps:
