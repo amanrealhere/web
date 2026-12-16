@@ -35,7 +35,6 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.x"
-          cache: pip
 
       - name: Install Node.js runtime
         uses: actions/setup-node@v4
@@ -113,7 +112,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: av1-test-${{ github.run_number }}
-          name: AV1 test encode #${{ github.run_number }}
+          name: "AV1 test encode #${{ github.run_number }}"
           body: |
             Test transcode of the hardcoded YouTube video.
 
