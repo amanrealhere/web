@@ -18,7 +18,7 @@ jobs:
 
     env:
       VIDEO_URL: https://youtu.be/L2OJFqs8bUk
-      VIDEO_FORMAT: "270+140"
+      VIDEO_FORMAT: "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[vcodec^=avc1][acodec^=mp4a]"
       OUTPUT_FILE: lauriewired-av1.mp4
 
     steps:
@@ -79,6 +79,7 @@ jobs:
             --retries 10 \
             --fragment-retries 10 \
             --retry-sleep 5 \
+            --extractor-args "youtube:player_client=default,android,mweb" \
             --merge-output-format mp4 \
             --format "${VIDEO_FORMAT}" \
             --output "work/source.%(ext)s" \
