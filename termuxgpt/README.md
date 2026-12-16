@@ -10,6 +10,12 @@ After the one-time setup below, daily startup is just:
 cd ~/web/termuxgpt && bash start.sh
 ```
 
+or 
+
+```bash
+bash ~/web/termuxgpt/start.sh
+```
+
 That single script starts the local Python MCP server, starts the ngrok tunnel, prints the complete MCP connector URL, and keeps both processes running in the same Termux session. **It does not expire after 120 seconds or a few seconds**; leave it open while you configure ChatGPT. Press **Ctrl+C once** to stop both.
 
 ## One-time setup
