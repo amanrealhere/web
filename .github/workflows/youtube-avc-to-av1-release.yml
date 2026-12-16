@@ -118,7 +118,7 @@ jobs:
             Test transcode of the hardcoded YouTube video.
 
             - Source: ${{ env.VIDEO_URL }}
-            - Download format: ${{ env.VIDEO_FORMAT }} (AVC/H.264 video + AAC audio)
+            - Download format selector: ${{ env.VIDEO_FORMAT }} (best available AVC/H.264 video + AAC audio)
             - Output video codec: AV1 (SVT-AV1)
             - Audio: copied without re-encoding
           files: ${{ env.OUTPUT_FILE }}
