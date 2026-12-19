@@ -41,6 +41,10 @@ Output:
   app-release-unsigned.apk -> app-release-signed.apk
 
 The original APK is preserved.
+
+Verbose output:
+  Tool output is displayed directly, including the keystore download,
+  checksum, APK alignment, signing, and signature verification.
 EOF
 }
 
@@ -130,6 +134,15 @@ APKSIGNER="$(find_tool apksigner)" || {
     exit 1
 }
 
+echo "============================================================"
+echo "ANDROID BUILD TOOLS"
+echo "============================================================"
+echo "apksigner: $APKSIGNER"
+"$APKSIGNER" version
+echo
+echo "zipalign:  $ZIPALIGN"
+echo "============================================================"
+
 # ============================================================
 # DOWNLOAD KEYSTORE TO TEMPORARY DIRECTORY
 # ============================================================
@@ -144,22 +157,31 @@ trap cleanup EXIT
 
 KEYSTORE="$WORK_DIR/$KEYSTORE_NAME"
 
-echo "Downloading signing keystore..."
+echo
+echo "============================================================"
+echo "DOWNLOADING SIGNING KEYSTORE"
+echo "============================================================"
+echo "URL: $KEYSTORE_URL"
 
-curl -fLsS --retry 3 \
+# Verbose curl output is intentionally left visible in the workflow log.
+curl --verbose --fail --location --show-error --retry 3 \
     "$KEYSTORE_URL" \
-    -o "$KEYSTORE"
+    --output "$KEYSTORE"
+
+echo
+echo "Verifying downloaded keystore SHA-256..."
+sha256sum "$KEYSTORE"
 
 ACTUAL_SHA256="$(sha256sum "$KEYSTORE" | awk '{print $1}')"
 
 if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
     echo "ERROR: Downloaded keystore SHA256 does not match."
+    echo "Expected: $EXPECTED_SHA256"
+    echo "Actual:   $ACTUAL_SHA256"
     exit 1
 fi
 
 echo "Keystore downloaded and verified."
-echo "Using apksigner: $APKSIGNER"
-echo "Using zipalign:  $ZIPALIGN"
 
 # ============================================================
 # SIGN APK FILES
@@ -201,17 +223,21 @@ for APK in "${APK_FILES[@]}"; do
     OUTPUT="$APK_DIR/$OUTPUT_NAME"
     ALIGNED="$WORK_DIR/aligned-$INDEX.apk"
 
-    echo "Aligning APK..."
-    if ! "$ZIPALIGN" -f -p 4 "$APK" "$ALIGNED"; then
+    echo
+    echo ">>> zipalign: aligning APK"
+    # -v prints zipalign's original per-entry alignment output.
+    if ! "$ZIPALIGN" -v -f -p 4 "$APK" "$ALIGNED"; then
         echo "ERROR: zipalign failed."
         FAIL_COUNT=$((FAIL_COUNT + 1))
         continue
     fi
 
-    echo "Signing APK..."
+    echo
+    echo ">>> apksigner: signing APK"
     rm -f "$OUTPUT"
 
-    if ! "$APKSIGNER" sign \
+    # --verbose prints apksigner's signing diagnostics directly.
+    if ! "$APKSIGNER" sign --verbose \
         --ks "$KEYSTORE" \
         --ks-type "$KEYSTORE_TYPE" \
         --ks-key-alias "$KEY_ALIAS" \
@@ -226,7 +252,8 @@ for APK in "${APK_FILES[@]}"; do
         continue
     fi
 
-    echo "Verifying signature..."
+    echo
+    echo ">>> apksigner: verifying signature"
     if ! "$APKSIGNER" verify --verbose "$OUTPUT"; then
         echo "ERROR: Signature verification failed."
         rm -f "$OUTPUT"
@@ -234,7 +261,8 @@ for APK in "${APK_FILES[@]}"; do
         continue
     fi
 
-    echo "Checking APK alignment..."
+    echo
+    echo ">>> zipalign: checking APK alignment"
     if ! "$ZIPALIGN" -c -v 4 "$OUTPUT"; then
         echo "ERROR: Alignment verification failed."
         rm -f "$OUTPUT"
@@ -242,6 +270,7 @@ for APK in "${APK_FILES[@]}"; do
         continue
     fi
 
+    echo
     echo "SUCCESS: $OUTPUT"
     SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
 done
