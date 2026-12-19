@@ -79,8 +79,35 @@ bash sign-apk.sh --apk app-release-unsigned.apk
 
 ## Help
 
+Run the following command to display the built-in help menu:
+
 ```bash
 bash sign-apk.sh --help
+```
+
+### Help menu output
+
+```text
+APK Signing Utility
+
+Usage:
+  bash sign-apk.sh --apk FILE.apk [--apk FILE2.apk ...]
+
+Options:
+  --apk FILE    APK file to sign. Can be repeated.
+  --help        Show this help message.
+
+Examples:
+  bash sign-apk.sh --apk app-release-unsigned.apk
+
+  bash sign-apk.sh \
+    --apk app1-unsigned.apk \
+    --apk app2-unsigned.apk
+
+Output:
+  app-release-unsigned.apk -> app-release-signed.apk
+
+The original APK is preserved.
 ```
 
 ## Hosted files
