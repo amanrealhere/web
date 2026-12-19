@@ -1,0 +1,265 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# ============================================================
+# APK SIGNING CONFIGURATION
+# ============================================================
+
+KEYSTORE_NAME="amanrealhere-release-signing.keystore"
+KEYSTORE_URL="https://amanrealhere-signing.pages.dev/${KEYSTORE_NAME}"
+
+KEYSTORE_PASSWORD="KKKKKK"
+KEY_ALIAS="apk-signer"
+KEYSTORE_TYPE="PKCS12"
+
+# SHA256 fingerprint of the hosted keystore
+EXPECTED_SHA256="287db2cd4867ab9d0afb91d21c70934d4d19842859cf4f3075f99a2f1df68dae"
+
+# ============================================================
+# HELP
+# ============================================================
+
+show_help() {
+    cat <<'EOF'
+APK Signing Utility
+
+Usage:
+  bash sign-apk.sh --apk FILE.apk [--apk FILE2.apk ...]
+
+Options:
+  --apk FILE    APK file to sign. Can be repeated.
+  --help        Show this help message.
+
+Examples:
+  bash sign-apk.sh --apk app-release-unsigned.apk
+
+  bash sign-apk.sh \
+    --apk app1-unsigned.apk \
+    --apk app2-unsigned.apk
+
+Output:
+  app-release-unsigned.apk -> app-release-signed.apk
+
+The original APK is preserved.
+EOF
+}
+
+# ============================================================
+# ARGUMENTS
+# ============================================================
+
+APK_FILES=()
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --apk)
+            if [[ $# -lt 2 || -z "${2:-}" ]]; then
+                echo "ERROR: --apk requires a file path."
+                exit 1
+            fi
+            APK_FILES+=("$2")
+            shift 2
+            ;;
+        --help|-h)
+            show_help
+            exit 0
+            ;;
+        *)
+            echo "ERROR: Unknown argument: $1"
+            show_help
+            exit 1
+            ;;
+    esac
+done
+
+if [[ ${#APK_FILES[@]} -eq 0 ]]; then
+    echo "ERROR: No APK files provided."
+    show_help
+    exit 1
+fi
+
+# ============================================================
+# FIND ANDROID SDK TOOLS
+# ============================================================
+
+find_tool() {
+    local tool="$1"
+    local found
+    local root
+
+    if command -v "$tool" >/dev/null 2>&1; then
+        command -v "$tool"
+        return 0
+    fi
+
+    for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}"; do
+        [[ -n "$root" && -d "$root/build-tools" ]] || continue
+
+        found="$(
+            find "$root/build-tools" \
+                -mindepth 2 -maxdepth 2 \
+                -type f -name "$tool" -print 2>/dev/null |
+            sort -V | tail -n 1
+        )"
+
+        if [[ -n "$found" && -x "$found" ]]; then
+            echo "$found"
+            return 0
+        fi
+    done
+
+    return 1
+}
+
+for command_name in curl sha256sum mktemp; do
+    if ! command -v "$command_name" >/dev/null 2>&1; then
+        echo "ERROR: Required command not found: $command_name"
+        exit 1
+    fi
+done
+
+ZIPALIGN="$(find_tool zipalign)" || {
+    echo "ERROR: zipalign not found."
+    echo "Install Android SDK Build Tools or add zipalign to PATH."
+    exit 1
+}
+
+APKSIGNER="$(find_tool apksigner)" || {
+    echo "ERROR: apksigner not found."
+    echo "Install Android SDK Build Tools or add apksigner to PATH."
+    exit 1
+}
+
+# ============================================================
+# DOWNLOAD KEYSTORE TO TEMPORARY DIRECTORY
+# ============================================================
+
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/apk-signing.XXXXXX")"
+
+cleanup() {
+    rm -rf "$WORK_DIR"
+}
+
+trap cleanup EXIT
+
+KEYSTORE="$WORK_DIR/$KEYSTORE_NAME"
+
+echo "Downloading signing keystore..."
+
+curl -fLsS --retry 3 \
+    "$KEYSTORE_URL" \
+    -o "$KEYSTORE"
+
+ACTUAL_SHA256="$(sha256sum "$KEYSTORE" | awk '{print $1}')"
+
+if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
+    echo "ERROR: Downloaded keystore SHA256 does not match."
+    exit 1
+fi
+
+echo "Keystore downloaded and verified."
+echo "Using apksigner: $APKSIGNER"
+echo "Using zipalign:  $ZIPALIGN"
+
+# ============================================================
+# SIGN APK FILES
+# ============================================================
+
+SUCCESS_COUNT=0
+FAIL_COUNT=0
+INDEX=0
+
+for APK in "${APK_FILES[@]}"; do
+    INDEX=$((INDEX + 1))
+
+    echo
+    echo "============================================================"
+    echo "Processing APK $INDEX: $APK"
+    echo "============================================================"
+
+    if [[ ! -f "$APK" ]]; then
+        echo "ERROR: APK file not found: $APK"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+    fi
+
+    if [[ "${APK,,}" != *.apk ]]; then
+        echo "ERROR: File does not have an .apk extension: $APK"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+    fi
+
+    APK_DIR="$(dirname "$APK")"
+    APK_NAME="$(basename "$APK")"
+
+    if [[ "$APK_NAME" == *-unsigned.apk ]]; then
+        OUTPUT_NAME="${APK_NAME%-unsigned.apk}-signed.apk"
+    else
+        OUTPUT_NAME="${APK_NAME%.apk}-signed.apk"
+    fi
+
+    OUTPUT="$APK_DIR/$OUTPUT_NAME"
+    ALIGNED="$WORK_DIR/aligned-$INDEX.apk"
+
+    echo "Aligning APK..."
+    if ! "$ZIPALIGN" -f -p 4 "$APK" "$ALIGNED"; then
+        echo "ERROR: zipalign failed."
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+    fi
+
+    echo "Signing APK..."
+    rm -f "$OUTPUT"
+
+    if ! "$APKSIGNER" sign \
+        --ks "$KEYSTORE" \
+        --ks-type "$KEYSTORE_TYPE" \
+        --ks-key-alias "$KEY_ALIAS" \
+        --ks-pass "pass:$KEYSTORE_PASSWORD" \
+        --key-pass "pass:$KEYSTORE_PASSWORD" \
+        --out "$OUTPUT" \
+        "$ALIGNED"; then
+
+        echo "ERROR: APK signing failed."
+        rm -f "$OUTPUT"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+    fi
+
+    echo "Verifying signature..."
+    if ! "$APKSIGNER" verify --verbose "$OUTPUT"; then
+        echo "ERROR: Signature verification failed."
+        rm -f "$OUTPUT"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+    fi
+
+    echo "Checking APK alignment..."
+    if ! "$ZIPALIGN" -c -v 4 "$OUTPUT"; then
+        echo "ERROR: Alignment verification failed."
+        rm -f "$OUTPUT"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+    fi
+
+    echo "SUCCESS: $OUTPUT"
+    SUCCESS_COUNT=$((SUCCESS_COUNT + 1))
+done
+
+# ============================================================
+# SUMMARY
+# ============================================================
+
+echo
+echo "============================================================"
+echo "SIGNING SUMMARY"
+echo "============================================================"
+echo "Successful: $SUCCESS_COUNT"
+echo "Failed:     $FAIL_COUNT"
+echo "============================================================"
+
+if [[ "$FAIL_COUNT" -gt 0 ]]; then
+    exit 1
+fi
+
+echo "All APKs signed and verified successfully!"
