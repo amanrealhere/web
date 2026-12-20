@@ -153,7 +153,7 @@ download_step() {
   bytes="$(wc -c < "$dest" | tr -d ' ')"; BYTES=$((BYTES+bytes)); SUCCEEDED=$((SUCCEEDED+1))
   emit "Step log retrieved: $bytes bytes"; emit '========== BEGIN ACTUAL STEP LOG BODY (UNMODIFIED) =========='
   essential "----- BEGIN STEP LOG: job=$jid step=$number name=$name -----"
-  cat "$dest" | log_stream
+  cat "$dest" | tee -a "$VERBOSE_REPORT"
   cat "$dest" >> "$ESSENTIAL_REPORT"; printf '\n' >> "$ESSENTIAL_REPORT"
   printf '\n' | log_stream >/dev/null
   emit '========== END ACTUAL STEP LOG BODY (UNMODIFIED) =========='
@@ -222,7 +222,7 @@ process_jobs() {
         if download_redirected_log "Complete job log fallback job=$jid" "$API/repos/$OWNER/$REPO/actions/jobs/$jid/logs" "$fallback"; then
           emit '--------------- BEGIN ACTUAL COMPLETE JOB LOG (UNMODIFIED) ---------------'
           essential "----- BEGIN COMPLETE JOB LOG: job=$jid name=$name -----"
-          cat "$fallback" | log_stream
+          cat "$fallback" | tee -a "$VERBOSE_REPORT"
           cat "$fallback" >> "$ESSENTIAL_REPORT"; printf '\n' >> "$ESSENTIAL_REPORT"
           emit '--------------- END ACTUAL COMPLETE JOB LOG (UNMODIFIED) ---------------'
           essential "----- END COMPLETE JOB LOG: job=$jid -----"
