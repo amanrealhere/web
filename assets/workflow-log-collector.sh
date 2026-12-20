@@ -517,6 +517,40 @@ publish_report() {
     existing="$(jq -s '.[0] + [.[1].assets[]?]' <(printf '%s' "$existing") "$verify")"
   done
 }
+
+record_release_destination() {
+  local result="$1" selected="${SELECTED_TAG:-}" release_id="${RELEASE_ID:-}" release_url="${RELEASE_HTML:-}" reason
+  if [[ "$result" == selected ]]; then
+    if (( FALLBACK_USED )); then
+      reason="Requested tag $TAG was unavailable; selected the run-ID fallback."
+    elif [[ -n "$TAG" ]]; then
+      reason="Requested release tag was found and selected."
+    else
+      reason="No release tag was supplied; selected the workflow run-ID release."
+    fi
+    {
+      printf 'RELEASE DESTINATION\n'
+      printf 'Selected release tag: %s\n' "$selected"
+      printf 'Release ID: %s\n' "$release_id"
+      printf 'Release URL: %s\n' "${release_url:-unavailable}"
+      printf 'Selection: %s\n\n' "$reason"
+    } > "$WORK/release-destination.txt"
+  else
+    {
+      printf 'RELEASE DESTINATION\n'
+      printf 'Selected release: NONE\n'
+      printf 'Reason: release selection failed; no report upload destination was selected.\n\n'
+    } > "$WORK/release-destination.txt"
+  fi
+  # Prepend after collection and release selection, so both reports state the
+  # actual destination before their job details and before being uploaded.
+  for report_file in "$VERBOSE_REPORT" "$ESSENTIAL_REPORT"; do
+    local combined="$WORK/prepend-$(basename "$report_file")"
+    cat "$WORK/release-destination.txt" "$report_file" > "$combined"
+    cat "$combined" > "$report_file"
+  done
+}
+
 emit '================================================================'
 emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
 emit 'REPORT GUIDE'
@@ -555,8 +589,13 @@ emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 
 if (( SELF_ID_ERROR )); then
   emit 'FATAL: refusing to publish reports because the collector job could not be identified safely.'
-elif select_release; then publish_report || true
-else emit 'ERROR: release selection failed; report remains available locally.'; fi
+elif select_release; then
+  record_release_destination selected
+  publish_report || true
+else
+  record_release_destination failed
+  emit 'ERROR: release selection failed; report remains available locally.'
+fi
 
 emit ''; emit '================ FINAL RESULT ================'
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"; emit "Jobs: $JOBS | Retrieved step logs: $SUCCEEDED/$ATTEMPTS | Failed step logs: $FAILED | Other errors: $ERRORS"
