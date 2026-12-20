@@ -52,9 +52,11 @@ REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
 ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0
+# Collector diagnostics go to the Actions console only. The two reports are
+# reserved for metadata and log bodies from jobs that precede this collector job.
 log_stream() { tee -a "$VERBOSE_REPORT"; }
-emit() { printf '%s\n' "$*" | log_stream; }
-essential() { printf '%s\n' "$*" | tee -a "$ESSENTIAL_REPORT"; }
+emit() { printf '%s\n' "$*"; }
+essential() { printf '%s\n' "$*" >> "$ESSENTIAL_REPORT"; }
 body_to_report() {
   local title="$1" file="$2"; emit "----- $title -----"
   if [[ -s "$file" ]]; then cat "$file" | log_stream; printf '\n' | log_stream >/dev/null; else emit '[empty body]'; fi
@@ -174,8 +176,17 @@ fetch_jobs() {
     (( count < 100 )) && break
     page=$((page+1))
   done
-  jq -n --slurpfile j "$JOBS_ARRAY" '{total_count:($j[0]|length),jobs:$j[0]}' > "$JOBS_JSON"
-  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Total jobs: $JOBS"
+  # Never collect the collector job itself. GITHUB_JOB is the workflow job ID;
+  # GitHub's jobs API exposes the display name, so compare normalized slugs.
+  if [[ -n "${GITHUB_JOB:-}" ]]; then
+    local current_job_slug
+    current_job_slug="$(printf '%s' "$GITHUB_JOB" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
+    jq --arg current "$current_job_slug" '
+      .jobs |= map(select((.name | ascii_downcase | gsub("[^a-z0-9]+";"-") | gsub("(^-|-$)";"")) != $current))
+    ' "$JOBS_JSON" > "$WORK/jobs-filtered.json"
+    mv "$WORK/jobs-filtered.json" "$JOBS_JSON"
+  fi
+  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Jobs eligible for collection (collector job excluded): $JOBS"
 }
 
 process_jobs() {
@@ -341,14 +352,18 @@ publish_report() {
   done
   body_to_report 'CURRENT RELEASE ASSETS' "$assets"
   for file in "$VERBOSE_REPORT" "$ESSENTIAL_REPORT"; do
-    local kind encoded endpoint
+    local kind encoded endpoint snapshot
     if [[ "$file" == "$VERBOSE_REPORT" ]]; then kind=verbose; else kind=essential; fi
+    # Freeze each report before measuring/uploading it. Console diagnostics must
+    # never mutate the bytes being verified.
+    snapshot="$WORK/upload-${kind}.txt"
+    cp "$file" "$snapshot"
     suffix=0; asset="${base}-${kind}.txt"
     while jq -e --arg n "$asset" 'any(.[]; .name==$n)' <<< "$existing" >/dev/null; do suffix=$((suffix+1)); asset="${base}-${kind}-${suffix}.txt"; done
-    size="$(wc -c < "$file" | tr -d ' ')"
+    size="$(wc -c < "$snapshot" | tr -d ' ')"
     emit "Uploading $kind report: $asset ($size bytes)"
     encoded="$(jq -rn --arg n "$asset" '$n|@uri')"; endpoint="$UPLOAD_URL?name=$encoded"
-    curl_call "Upload $kind report $asset" POST "$endpoint" "$upload_body" upload "$file" 'text/plain; charset=utf-8'
+    curl_call "Upload $kind report $asset" POST "$endpoint" "$upload_body" upload "$snapshot" 'text/plain; charset=utf-8'
     body_to_report "$kind REPORT UPLOAD RESPONSE" "$upload_body"
     [[ "$STATUS" == 201 && "$CURL_RC" == 0 ]] || { ERRORS=$((ERRORS+1)); return 1; }
     curl_call "Verify uploaded $kind report" GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
