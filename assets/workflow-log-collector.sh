@@ -137,6 +137,8 @@ emit() { printf '%s\n' "$*" | tee -a "$VERBOSE_REPORT"; }
 
 # Report unexpected top-level failures to the Actions console and, when
 # initialized, append the same diagnostic to the verbose report.
+# The ERR trap invokes this function indirectly.
+# shellcheck disable=SC2329
 collector_unexpected_error() {
   local status="$1" line="$2" command="$3"
   trap - ERR
@@ -560,7 +562,8 @@ record_release_destination() {
   # Prepend after collection and release selection, so both reports state the
   # actual destination before their job details and before being uploaded.
   for report_file in "$VERBOSE_REPORT" "$ESSENTIAL_REPORT"; do
-    local combined="$WORK/prepend-$(basename "$report_file")"
+    local combined
+    combined="$WORK/prepend-$(basename "$report_file")"
     cat "$WORK/release-destination.txt" "$report_file" > "$combined"
     cat "$combined" > "$report_file"
   done
