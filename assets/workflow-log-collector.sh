@@ -275,7 +275,7 @@ fetch_jobs() {
   if [[ -n "$COLLECTOR_JOB_NAME" ]]; then
     named_count="$(jq --arg name "$COLLECTOR_JOB_NAME" '[.jobs[] | select(.name==$name)] | length' "$JOBS_JSON")"
     if [[ "$named_count" != 1 ]]; then
-      emit "ERROR: LOG_COLLECTOR_JOB_NAME did not identify exactly one active job (matches: $named_count)."
+      emit "ERROR: LOG_COLLECTOR_JOB_NAME did not identify exactly one job in this run attempt (matches: $named_count)."
       SELF_ID_ERROR=1; ERRORS=$((ERRORS+1)); return 1
     fi
     COLLECTOR_JOB_ID="$(jq -r --arg name "$COLLECTOR_JOB_NAME" '.jobs[] | select(.name==$name) | .id' "$JOBS_JSON")"
