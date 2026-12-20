@@ -36,8 +36,8 @@ REPO_FULL="${GITHUB_REPOSITORY:-}"
 RUN_ID="${GITHUB_RUN_ID:-}"
 ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
 TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" ]] || {
-  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
+[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" && -n "${GITHUB_JOB:-}" ]] || {
+  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_JOB, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
 }
 command -v curl >/dev/null || { echo 'ERROR: curl is required' >&2; exit 2; }
 command -v jq >/dev/null || { echo 'ERROR: jq is required' >&2; exit 2; }
@@ -52,9 +52,9 @@ REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
 ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0
-# Collector diagnostics go to the Actions console only. The two reports are
-# reserved for metadata and log bodies from jobs that precede this collector job.
-log_stream() { tee -a "$VERBOSE_REPORT"; }
+# Collector diagnostics go to the Actions console only. Only downloaded logs
+# from preceding jobs are appended directly to the verbose and essential reports.
+log_stream() { cat; }
 emit() { printf '%s\n' "$*"; }
 essential() { printf '%s\n' "$*" >> "$ESSENTIAL_REPORT"; }
 body_to_report() {
@@ -176,17 +176,14 @@ fetch_jobs() {
     (( count < 100 )) && break
     page=$((page+1))
   done
-  # Never collect the collector job itself. GITHUB_JOB is the workflow job ID;
-  # GitHub's jobs API exposes the display name, so compare normalized slugs.
-  if [[ -n "${GITHUB_JOB:-}" ]]; then
-    local current_job_slug
-    current_job_slug="$(printf '%s' "$GITHUB_JOB" | tr '[:upper:]' '[:lower:]' | tr '_' '-')"
-    jq --arg current "$current_job_slug" '
-      .jobs |= map(select((.name | ascii_downcase | gsub("[^a-z0-9]+";"-") | gsub("(^-|-$)";"")) != $current))
-    ' "$JOBS_JSON" > "$WORK/jobs-filtered.json"
-    mv "$WORK/jobs-filtered.json" "$JOBS_JSON"
-  fi
-  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Jobs eligible for collection (collector job excluded): $JOBS"
+  # GitHub's Jobs API exposes a numeric run-specific job ID, while GITHUB_JOB
+  # is the workflow job ID string. Set the collector job's API-visible name
+  # equal to its workflow job ID, then compare the exact strings (no guessing).
+  jq -n --slurpfile jobs "$JOBS_ARRAY" '{jobs:$jobs[0]}' > "$JOBS_JSON"
+  jq --arg current "$GITHUB_JOB" '.jobs |= map(select(.name != $current))' \
+    "$JOBS_JSON" > "$WORK/jobs-filtered.json"
+  mv "$WORK/jobs-filtered.json" "$JOBS_JSON"
+  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Jobs eligible for collection (collector job excluded by exact GITHUB_JOB match): $JOBS"
 }
 
 process_jobs() {
