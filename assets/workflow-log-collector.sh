@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Workflow-wide GitHub Actions step-log collector. Version 0.5.2
-# Dependencies: bash, curl, jq, sed, awk, coreutils.
+# Dependencies: bash, curl, jq, grep, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
@@ -588,6 +588,7 @@ emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
 if (( SELF_ID_ERROR )); then
+  record_release_destination failed
   emit 'FATAL: refusing to publish reports because the collector job could not be identified safely.'
 elif select_release; then
   record_release_destination selected
