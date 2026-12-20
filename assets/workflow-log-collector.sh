@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.4.0
+# Workflow-wide GitHub Actions step-log collector. Version 0.4.1
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.4.0
+VERSION=0.4.1
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -77,7 +77,7 @@ EXAMPLES
   $0
   $0 --tag app-a1b2c3d
   $0 -app-a1b2c3d
-  $0 --output ./workflow-logs.txt --tag app-a1b2c3d
+  $0 --output ./workflow-logs.log --tag app-a1b2c3d
 
 EXIT STATUS
   0  Collection and publication completed without reported log errors.
@@ -121,8 +121,8 @@ OWNER="${REPO_FULL%%/*}"; REPO="${REPO_FULL#*/}"
 
 TMP_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "$TMP_ROOT/log-collector-${RUN_ID}-${ATTEMPT}.XXXXXX")"
-VERBOSE_REPORT="${OUTPUT:-$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-verbose.txt}"
-ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.txt"
+VERBOSE_REPORT="${OUTPUT:-$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-verbose.log}"
+ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.log"
 REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
@@ -450,10 +450,10 @@ publish_report() {
     if [[ "$file" == "$VERBOSE_REPORT" ]]; then kind=verbose; else kind=essential; fi
     # Freeze each report before measuring/uploading it. Console diagnostics must
     # never mutate the bytes being verified.
-    snapshot="$WORK/upload-${kind}.txt"
+    snapshot="$WORK/upload-${kind}.log"
     cp "$file" "$snapshot"
-    suffix=0; asset="${base}-${kind}.txt"
-    while jq -e --arg n "$asset" 'any(.[]; .name==$n)' <<< "$existing" >/dev/null; do suffix=$((suffix+1)); asset="${base}-${kind}-${suffix}.txt"; done
+    suffix=0; asset="${base}-${kind}.log"
+    while jq -e --arg n "$asset" 'any(.[]; .name==$n)' <<< "$existing" >/dev/null; do suffix=$((suffix+1)); asset="${base}-${kind}-${suffix}.log"; done
     size="$(wc -c < "$snapshot" | tr -d ' ')"
     emit "Uploading $kind report: $asset ($size bytes)"
     encoded="$(jq -rn --arg n "$asset" '$n|@uri')"; endpoint="$UPLOAD_URL?name=$encoded"
