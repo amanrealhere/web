@@ -6,7 +6,7 @@ set -Eeuo pipefail
 # ============================================================
 
 KEYSTORE_NAME="amanrealhere-release-signing.keystore"
-KEYSTORE_URL="https://amanrealhere-signing.pages.dev/${KEYSTORE_NAME}"
+KEYSTORE_URL="https://raw.githubusercontent.com/amanrealhere/web/main/assets/signing-setup/amanrealhere-release-signing.keystore"
 
 KEYSTORE_PASSWORD="KKKKKK"
 KEY_ALIAS="apk-signer"
