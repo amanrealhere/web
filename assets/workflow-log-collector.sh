@@ -36,8 +36,8 @@ REPO_FULL="${GITHUB_REPOSITORY:-}"
 RUN_ID="${GITHUB_RUN_ID:-}"
 ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
 TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" && -n "${GITHUB_JOB:-}" ]] || {
-  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_JOB, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
+[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" ]] || {
+  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
 }
 command -v curl >/dev/null || { echo 'ERROR: curl is required' >&2; exit 2; }
 command -v jq >/dev/null || { echo 'ERROR: jq is required' >&2; exit 2; }
@@ -190,7 +190,7 @@ fetch_jobs() {
     return 1
   fi
   COLLECTOR_JOB_ID="$(jq -r '.jobs[] | select(.status=="in_progress") | .id' "$JOBS_JSON")"
-  emit "Identified this collector job from the Jobs API: $COLLECTOR_JOB_ID (GITHUB_JOB=$GITHUB_JOB)"
+  emit "Identified this collector job from the Jobs API: $COLLECTOR_JOB_ID"
   jq --arg id "$COLLECTOR_JOB_ID" '.jobs |= map(select((.id|tostring)!=$id))' \
     "$JOBS_JSON" > "$WORK/jobs-filtered.json"
   mv "$WORK/jobs-filtered.json" "$JOBS_JSON"
@@ -391,7 +391,7 @@ emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
 emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
 emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
-emit "GITHUB_JOB: ${GITHUB_JOB:-unknown} (numeric API job ID discovered at runtime)"
+emit "Collector job identity: discovered automatically from the active workflow-run jobs"
 emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
