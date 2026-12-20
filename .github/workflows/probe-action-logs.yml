@@ -4,10 +4,6 @@ name: Probe Actions log endpoints
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/probe-action-logs.yml"
 
 permissions:
   actions: read
