@@ -97,7 +97,7 @@ jobs:
         shell: bash
         run: |
           {
-            echo "The following step will attempt log downloads for preceding step numbers 1 through 8."
+            echo "The following step will attempt log downloads for preceding step numbers 1 through 9."
             echo "Run: $GITHUB_RUN_ID"
             echo "Recorded at: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
           } | tee probe-results/pre-probe-marker.txt
@@ -153,7 +153,7 @@ jobs:
                   .steps[]? | [.number, .name, .status, (.conclusion // "")] | @tsv
                 ' "$JOBS_FILE" > "$OUT/step-summaries.tsv"
               else
-                : > "$OUT/step-summaries.tsv"
+                printf "# No step summaries were returned while the job was active.\n" > "$OUT/step-summaries.tsv"
                 echo "The active jobs response has no step summaries; testing known preceding step numbers directly."
               fi
 
