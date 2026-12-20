@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.4.2
+# Workflow-wide GitHub Actions step-log collector. Version 0.5.0
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.4.2
+VERSION=0.5.0
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -126,7 +126,7 @@ ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.log
 REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
-ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""
+ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""; COLLECTOR_JOB_INDEX=0; COLLECTOR_JOB_NAME="${LOG_COLLECTOR_JOB_NAME:-}"
 # Verbose captures the complete collector console stream and HTTP diagnostics.
 # Essential receives only run/job/step metadata, unmodified downloaded logs,
 # and the final collection summary.
@@ -262,29 +262,63 @@ fetch_jobs() {
     (( count < 100 )) && break
     page=$((page+1))
   done
-  # The script is standalone: it discovers its own numeric API job ID.
-  # A correctly ordered collector job is the only in_progress job when it
-  # starts (all jobs it depends on have completed). Fail closed if ambiguous.
+  # Retain every job in the report. The collector's own live log cannot
+  # be downloaded while this script is still executing.
   jq -n --slurpfile jobs "$JOBS_ARRAY" '{jobs:$jobs[0]}' > "$JOBS_JSON"
-  local active_count
+  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"
+  local active_count named_count runner_count
   active_count="$(jq '[.jobs[] | select(.status=="in_progress")] | length' "$JOBS_JSON")"
-  if [[ "$active_count" != 1 ]]; then
-    emit "ERROR: expected exactly one in-progress job (the collector); found $active_count."
-    emit "Run the collector after all target jobs have finished, using needs and if: always()."
-    ERRORS=$((ERRORS+1))
-    SELF_ID_ERROR=1
-    return 1
+  if [[ -n "$COLLECTOR_JOB_NAME" ]]; then
+    named_count="$(jq --arg name "$COLLECTOR_JOB_NAME" '[.jobs[] | select(.status=="in_progress" and .name==$name)] | length' "$JOBS_JSON")"
+    if [[ "$named_count" != 1 ]]; then
+      emit "ERROR: LOG_COLLECTOR_JOB_NAME did not identify exactly one active job (matches: $named_count)."
+      SELF_ID_ERROR=1; ERRORS=$((ERRORS+1)); return 1
+    fi
+    COLLECTOR_JOB_ID="$(jq -r --arg name "$COLLECTOR_JOB_NAME" '.jobs[] | select(.status=="in_progress" and .name==$name) | .id' "$JOBS_JSON")"
+    emit "Identified collector by configured display name: $COLLECTOR_JOB_NAME (job $COLLECTOR_JOB_ID)"
+  elif [[ "$active_count" == 1 ]]; then
+    COLLECTOR_JOB_ID="$(jq -r '.jobs[] | select(.status=="in_progress") | .id' "$JOBS_JSON")"
+    emit "Identified the only active job as the collector: $COLLECTOR_JOB_ID"
+  else
+    runner_count=0
+    if [[ -n "${RUNNER_NAME:-}" ]]; then
+      runner_count="$(jq --arg runner "$RUNNER_NAME" '[.jobs[] | select(.status=="in_progress" and .runner_name==$runner)] | length' "$JOBS_JSON")"
+    fi
+    if [[ "$runner_count" == 1 ]]; then
+      COLLECTOR_JOB_ID="$(jq -r --arg runner "$RUNNER_NAME" '.jobs[] | select(.status=="in_progress" and .runner_name==$runner) | .id' "$JOBS_JSON")"
+      emit "Identified collector by unique active runner: $RUNNER_NAME (job $COLLECTOR_JOB_ID)"
+    else
+      emit "ERROR: cannot uniquely identify collector among $active_count active jobs."
+      emit "Set LOG_COLLECTOR_JOB_NAME to this job's exact display name; no job will be silently omitted."
+      SELF_ID_ERROR=1; ERRORS=$((ERRORS+1)); return 1
+    fi
   fi
-  COLLECTOR_JOB_ID="$(jq -r '.jobs[] | select(.status=="in_progress") | .id' "$JOBS_JSON")"
-  emit "Identified this collector job from the Jobs API: $COLLECTOR_JOB_ID"
-  jq --arg id "$COLLECTOR_JOB_ID" '.jobs |= map(select((.id|tostring)!=$id))' \
-    "$JOBS_JSON" > "$WORK/jobs-filtered.json"
-  mv "$WORK/jobs-filtered.json" "$JOBS_JSON"
-  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Other jobs in this run eligible for collection: $JOBS"
+  emit "All workflow jobs retained for reporting: $JOBS (collector included)."
 }
 
 process_jobs() {
-  local objfile job jid name status conclusion started completed n detail url step job_index=0
+  local objfile job jid name status conclusion started completed n detail url step job_index=0 index=0 marker
+  local ordered="$WORK/jobs-ordered.json"
+  jq '.jobs |= sort_by([if .started_at then 0 else 1 end, (.started_at // ""), (.id|tostring)])' "$JOBS_JSON" > "$ordered"
+  emit ''
+  emit '================ JOB INDEX — ALL WORKFLOW JOBS ================'
+  emit "Total jobs: $JOBS (collector included)"
+  essential ''
+  essential 'JOB INDEX — ALL WORKFLOW JOBS'
+  essential "Total jobs: $JOBS (collector included)"
+  while IFS= read -r job; do
+    index=$((index+1))
+    jid="$(jq -r '.id' <<< "$job")"
+    name="$(jq -r '.name // "(unnamed job)"' <<< "$job")"
+    status="$(jq -r '.status // "unknown"' <<< "$job")"
+    conclusion="$(jq -r '.conclusion // "null"' <<< "$job")"
+    marker=""
+    if [[ "$jid" == "$COLLECTOR_JOB_ID" ]]; then marker=" [COLLECTOR — LIVE LOG UNAVAILABLE]"; COLLECTOR_JOB_INDEX="$index"; fi
+    emit "$(printf '%02d' "$index")/$JOBS  $name | id=$jid | status=$status | conclusion=$conclusion$marker"
+    essential "$(printf '%02d' "$index")/$JOBS  $name | id=$jid | status=$status | conclusion=$conclusion$marker"
+  done < <(jq -c '.jobs[]' "$ordered")
+  emit '================ END JOB INDEX ================'
+  essential 'END JOB INDEX'
   while IFS= read -r objfile; do
     job_index=$((job_index+1))
     job="$(cat "$objfile")"; jid="$(jq -r '.id // empty' <<< "$job")"; name="$(jq -r '.name // "(unnamed job)"' <<< "$job")"
@@ -292,14 +326,24 @@ process_jobs() {
     started="$(jq -r '.started_at // "unknown"' <<< "$job")"; completed="$(jq -r '.completed_at // "not completed"' <<< "$job")"
     n="$(jq '(.steps // [])|length' <<< "$job")"
     emit ''; emit '################################################################'
-    emit "JOB $job_index/$JOBS: $name"; emit "Job number: $job_index of $JOBS"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
+    emit "JOB $job_index OF $JOBS — $name"; emit "Job number: $job_index of $JOBS"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
     emit "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job") (ID $(jq -r '.runner_id // "unknown"' <<< "$job"))"
     emit "Job started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"; emit "Job completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"; emit "Step summaries: $n"
-    essential "JOB $job_index/$JOBS: $name | id=$jid | status=$status | conclusion=$conclusion"
+    essential "JOB $job_index OF $JOBS — $name | id=$jid | status=$status | conclusion=$conclusion"
     essential "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job")"
     essential "Job started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"
     essential "Job completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"
     [[ -n "$jid" ]] || { emit 'ERROR: job ID missing'; ERRORS=$((ERRORS+1)); continue; }
+    if [[ "$jid" == "$COLLECTOR_JOB_ID" ]]; then
+      emit ''
+      emit 'THIS IS THE LOG-COLLECTOR JOB.'
+      emit 'It is included in the workflow job count and numbering.'
+      emit 'Its live log cannot be downloaded while this script is running; its own log retrieval is intentionally not attempted.'
+      emit 'Other jobs are still processed normally, regardless of this job position.'
+      essential '  THIS IS THE LOG-COLLECTOR JOB.'
+      essential '  Included in total job count and numbering. Its live log cannot be downloaded while this script is running, so retrieval is not attempted.'
+      continue
+    fi
     if (( n == 0 )); then
       detail="$WORK/job-$jid.json"; url="$API/repos/$OWNER/$REPO/actions/jobs/$jid"
       local detail_try
@@ -345,7 +389,7 @@ process_jobs() {
       [[ "$sn" =~ ^[0-9]+$ ]] || { emit 'ERROR: invalid step number'; FAILED=$((FAILED+1)); continue; }
       download_step "$jid" "$sn" "$sname" || true
     done < <(jq -c '(.steps//[])|map(select(.status=="completed"))|sort_by(.number)[]' <<< "$job")
-  done < <(jq -c '.jobs|sort_by(.started_at//"")[]' "$JOBS_JSON" | while IFS= read -r j; do f="$WORK/job-object-$RANDOM.json"; printf '%s\n' "$j" > "$f"; printf '%s\n' "$f"; done)
+  done < <(jq -c '.jobs[]' "$ordered" | while IFS= read -r j; do f="$WORK/job-object-$RANDOM.json"; printf '%s\n' "$j" > "$f"; printf '%s\n' "$f"; done)
 }
 
 release_lookup() {
@@ -490,11 +534,11 @@ if fetch_jobs; then
 else emit 'WARNING: Job discovery failed; continuing to publish diagnostics collected so far.'; fi
 
 emit ''; emit '================ COLLECTION SUMMARY ================'
-emit "Jobs discovered: $JOBS"; emit "Job numbering: 1 through $JOBS (start-time order)"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
+emit "Jobs discovered: $JOBS (collector included)"; emit "Job numbering: 1 through $JOBS (start-time order; no job removed from the total)"; emit "Collector job: $COLLECTOR_JOB_ID (job $COLLECTOR_JOB_INDEX of $JOBS)"; emit "Collector job log: not retrieved because this job is running the collector"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
 emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 {
   printf '\nCOLLECTION SUMMARY\n'
-  printf 'Jobs discovered: %s\nJob numbering: 1 through %s (start-time order)\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
+  printf 'Jobs discovered: %s (collector included)\nJob numbering: 1 through %s (start-time order; no job removed from the total)\nCollector job: %s (job %s of %s)\nCollector job log: not retrieved because this job is running the collector\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$JOBS" "$COLLECTOR_JOB_ID" "$COLLECTOR_JOB_INDEX" "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
   printf 'Log collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
