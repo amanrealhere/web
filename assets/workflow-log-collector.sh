@@ -50,12 +50,12 @@ VERBOSE_REPORT="${OUTPUT:-$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-verbo
 ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.txt"
 REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
-JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\\n' > "$JOBS_ARRAY"
+JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
 ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0
 REPORT_APPEND=1
 log_stream() { if [[ "$REPORT_APPEND" == 1 ]]; then cat >> "$VERBOSE_REPORT"; else cat; fi; }
-emit() { printf '%s\\n' "$*" | log_stream; }
-essential() { printf '%s\\n' "$*" >> "$ESSENTIAL_REPORT"; }
+emit() { printf '%s\n' "$*" | log_stream; }
+essential() { printf '%s\n' "$*" >> "$ESSENTIAL_REPORT"; }
 body_to_report() {
   local title="$1" file="$2"; emit "----- $title -----"
   if [[ -s "$file" ]]; then cat "$file" | log_stream; printf '\n' | log_stream >/dev/null; else emit '[empty body]'; fi
@@ -101,13 +101,13 @@ curl_call() {
   CURL_RC="$rc"; HEADERS="$headers"
   emit "curl exit=$CURL_RC HTTP=$STATUS redirects=$REDIRECTS bytes=$TRANSFER_BYTES seconds=$ELAPSED"
   if [[ -s "$trace" ]]; then
-    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\\1[REDACTED]/Ig' "$trace" > "$trace.safe"
+    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\1[REDACTED]/Ig' "$trace" > "$trace.safe"
     emit '--- full curl protocol trace (bearer credentials protected) ---'
     cat "$trace.safe" | log_stream
     emit '--- end full curl protocol trace ---'
   else
     emit '--- curl verbose diagnostics (bearer credentials protected) ---'
-    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\\1[REDACTED]/Ig' "$verbose" | log_stream
+    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\1[REDACTED]/Ig' "$verbose" | log_stream
   fi
   emit '--- response headers (bearer credentials protected) ---'
   [[ ! -s "$headers" ]] || cat "$headers" | log_stream
@@ -381,9 +381,9 @@ emit ''; emit '================ COLLECTION SUMMARY ================'
 emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
 emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 {
-  printf '\\nCOLLECTION SUMMARY\\n'
-  printf 'Jobs discovered: %s\\nStep-log attempts: %s\\nStep logs retrieved: %s\\nStep log failures: %s\\nSteps skipped/excluded: %s\\nWhole-job fallbacks: %s\\nStep-log bytes: %s\\nOther errors: %s\\n' "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
-  printf 'Collection finished: %s\\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+  printf '\nCOLLECTION SUMMARY\n'
+  printf 'Jobs discovered: %s\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
+  printf 'Collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
 if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
