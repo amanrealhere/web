@@ -2,7 +2,8 @@
 # Workflow-wide GitHub Actions step-log collector. Version 0.5.2
 # Dependencies: bash, curl, jq, grep, sed, awk, coreutils.
 set -Eeuo pipefail
-IFS="${GITHUB_API_VERSION:-2026-03-10}"
+IFS=$' \t\n'
+API_VERSION="\${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
 RETRY_DELAY="${LOG_COLLECTOR_CURL_RETRY_DELAY:-2}"
