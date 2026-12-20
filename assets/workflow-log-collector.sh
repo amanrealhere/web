@@ -53,7 +53,7 @@ mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\\n' > "$JOBS_ARRAY"
 ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0
 REPORT_APPEND=1
-log_stream() { if [[ "$REPORT_APPEND" == 1 ]]; then tee -a "$VERBOSE_REPORT"; else cat; fi; }
+log_stream() { if [[ "$REPORT_APPEND" == 1 ]]; then cat >> "$VERBOSE_REPORT"; else cat; fi; }
 emit() { printf '%s\\n' "$*" | log_stream; }
 essential() { printf '%s\\n' "$*" >> "$ESSENTIAL_REPORT"; }
 body_to_report() {
@@ -83,7 +83,7 @@ curl_call() {
   # Full ASCII protocol trace for authenticated GET/API discovery calls. For
   # large log downloads and uploads, verbose headers plus the separately saved
   # body avoid duplicating huge payloads inside the report.
-  if [[ "$method" == GET && "$auth" == api ]]; then args+=(--trace "$trace" --trace-time --trace-ids); else args+=(--verbose); fi
+  if [[ "$method" == GET && "$auth" == api ]]; then args+=(--trace-ascii "$trace" --trace-time --trace-ids); else args+=(--verbose); fi
 
   shown_url="$url"; if [[ "$auth" == none && "$shown_url" == *\?* ]]; then shown_url="${shown_url%%\?*}?[SIGNED_QUERY_REDACTED]"; fi
   emit ''; emit "========== HTTP: $label =========="; emit "$method $shown_url"
