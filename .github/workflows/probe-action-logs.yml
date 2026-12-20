@@ -24,6 +24,9 @@ jobs:
             echo "This file was created by the prepare step."
             echo "Run: $GITHUB_RUN_ID"
           } > probe-results/prepare.txt
+          echo "Prepared probe-results directory."
+          pwd
+          date -u
 
       - name: Print a small diagnostic
         shell: bash
@@ -31,12 +34,16 @@ jobs:
           echo "Hello from the Actions log endpoint probe."
           echo "Runner: $RUNNER_OS"
           echo "Repository: $GITHUB_REPOSITORY"
+          echo "Workflow: $GITHUB_WORKFLOW"
+          echo "Run: $GITHUB_RUN_ID / attempt $GITHUB_RUN_ATTEMPT"
+          uname -a
 
       - name: Generate a sample output file
         shell: bash
         run: |
           printf 'alpha\nbeta\ngamma\n' > probe-results/sample-output.txt
           echo "Generated sample-output.txt"
+          cat probe-results/sample-output.txt
 
       - name: Show generated file metadata
         shell: bash
@@ -44,7 +51,58 @@ jobs:
           ls -lah probe-results
           sha256sum probe-results/*
 
-      - name: Probe jobs, step logs, job logs, and run logs
+      - name: Capture runner and GitHub context
+        shell: bash
+        run: |
+          {
+            echo "Runner OS: $RUNNER_OS"
+            echo "Runner architecture: $RUNNER_ARCH"
+            echo "GitHub repository: $GITHUB_REPOSITORY"
+            echo "GitHub ref: $GITHUB_REF"
+            echo "GitHub SHA: $GITHUB_SHA"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Run attempt: $GITHUB_RUN_ATTEMPT"
+            echo "Event: $GITHUB_EVENT_NAME"
+            echo "Workspace: $GITHUB_WORKSPACE"
+          } | tee probe-results/runner-context.txt
+          echo "Available disk space:"
+          df -h "$GITHUB_WORKSPACE"
+
+      - name: Create additional deterministic test fixtures
+        shell: bash
+        run: |
+          mkdir -p probe-results/fixtures
+          printf 'first line\nsecond line\nthird line\n' > probe-results/fixtures/multiline.txt
+          printf '{"probe":true,"run_id":"%s","items":[1,2,3]}\n' "$GITHUB_RUN_ID" > probe-results/fixtures/sample.json
+          printf 'name\tvalue\nalpha\t1\nbeta\t2\n' > probe-results/fixtures/sample.tsv
+          echo "Fixture files:"
+          find probe-results/fixtures -maxdepth 1 -type f -printf '%f (%s bytes)\n' | sort
+          for file in probe-results/fixtures/*; do
+            echo "----- $file"
+            cat "$file"
+          done
+
+      - name: Validate test fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(wc -l < probe-results/fixtures/multiline.txt)" -eq 3
+          jq -e --arg run "$GITHUB_RUN_ID" '.probe == true and .run_id == $run and (.items | length == 3)' probe-results/fixtures/sample.json
+          test "$(wc -l < probe-results/fixtures/sample.tsv)" -eq 3
+          echo "All fixture validations passed."
+          sha256sum probe-results/fixtures/* | tee probe-results/fixture-checksums.txt
+
+      - name: Record pre-probe step marker
+        shell: bash
+        run: |
+          {
+            echo "The following step will attempt log downloads for preceding step numbers 1 through 8."
+            echo "Run: $GITHUB_RUN_ID"
+            echo "Recorded at: $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+          } | tee probe-results/pre-probe-marker.txt
+          echo "Pre-probe marker complete."
+
+      - name: Probe jobs, preceding step logs, job logs, and run logs
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPOSITORY: ${{ github.repository }}
@@ -84,22 +142,39 @@ jobs:
               [ -n "$JOB_ID" ] || continue
               SAFE_JOB="$(printf '%s' "$JOB_NAME" | tr -cs 'A-Za-z0-9._-' '_')"
 
-              echo "Probing complete job logs for $JOB_ID ($JOB_STATUS)..."
+              echo "Job $JOB_ID ($JOB_NAME) status=$JOB_STATUS"
+              STEP_COUNT="$(jq --arg id "$JOB_ID" '[.jobs[] | select((.id|tostring) == $id) | .steps[]?] | length' "$JOBS_FILE")"
+              echo "steps_visible_in_jobs_response job=$JOB_ID count=$STEP_COUNT" | tee -a "$OUT/results.txt"
+
+              if [ "$STEP_COUNT" -gt 0 ]; then
+                jq -r --arg id "$JOB_ID" '
+                  .jobs[] | select((.id|tostring) == $id) |
+                  .steps[]? | [.number, .name, .status, (.conclusion // "")] | @tsv
+                ' "$JOBS_FILE" > "$OUT/step-summaries.tsv"
+              else
+                : > "$OUT/step-summaries.tsv"
+                echo "The active jobs response has no step summaries; testing known preceding step numbers directly."
+              fi
+
               JOB_FILE="$OUT/job-logs/job-$JOB_ID-$SAFE_JOB.txt"
               JOB_CODE="$(request "$BASE/actions/jobs/$JOB_ID/logs" "$JOB_FILE")"
               echo "job_logs job=$JOB_ID status=$JOB_STATUS http=$JOB_CODE file=job-logs/$(basename "$JOB_FILE")" | tee -a "$OUT/results.txt"
 
-              jq -r --arg id "$JOB_ID" '
-                .jobs[] | select((.id|tostring) == $id) |
-                .steps[]? | select(.status == "completed") |
-                [.number, .name] | @tsv
-              ' "$JOBS_FILE" | while IFS=$'\t' read -r STEP_NUMBER STEP_NAME; do
-                [ -n "$STEP_NUMBER" ] || continue
+              # This probe step is step 9. Try every preceding step number (1-8)
+              # even if the in-progress jobs response reports steps: [].
+              : > "$OUT/step-log-attempts.tsv"
+              for STEP_NUMBER in 1 2 3 4 5 6 7 8; do
+                STEP_NAME="$(awk -F '\t' -v n="$STEP_NUMBER" '$1 == n {print $2; exit}' "$OUT/step-summaries.tsv")"
+                if [ -z "$STEP_NAME" ]; then
+                  STEP_NAME="step-$STEP_NUMBER (name unavailable while job is active)"
+                fi
                 SAFE_STEP="$(printf '%s' "$STEP_NAME" | tr -cs 'A-Za-z0-9._-' '_')"
                 STEP_FILE="$OUT/step-logs/job-$JOB_ID-step-$STEP_NUMBER-$SAFE_STEP.txt"
-                echo "Downloading completed step $STEP_NUMBER ($STEP_NAME) from job $JOB_ID..."
-                STEP_CODE="$(request "$BASE/actions/jobs/$JOB_ID/steps/$STEP_NUMBER/logs" "$STEP_FILE")"
-                echo "step_logs job=$JOB_ID step=$STEP_NUMBER name=$STEP_NAME http=$STEP_CODE file=step-logs/$(basename "$STEP_FILE")" | tee -a "$OUT/results.txt"
+                STEP_URL="$BASE/actions/jobs/$JOB_ID/steps/$STEP_NUMBER/logs"
+                echo "Attempting preceding step $STEP_NUMBER: $STEP_NAME"
+                STEP_CODE="$(request "$STEP_URL" "$STEP_FILE")"
+                printf '%s\t%s\t%s\t%s\n' "$STEP_NUMBER" "$STEP_NAME" "$STEP_CODE" "step-logs/$(basename "$STEP_FILE")" | tee -a "$OUT/step-log-attempts.tsv"
+                echo "step_logs job=$JOB_ID step=$STEP_NUMBER http=$STEP_CODE file=step-logs/$(basename "$STEP_FILE")" | tee -a "$OUT/results.txt"
               done
             done < "$OUT/job-index.tsv"
           fi
@@ -117,6 +192,8 @@ jobs:
             echo "Event: $GITHUB_EVENT_NAME"
             echo "Probe time (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
             echo
+            echo "Step log URL pattern tested: /actions/jobs/{job_id}/steps/{step_number}/logs"
+            echo "Step numbers 1-8 were attempted regardless of whether the jobs response included step summaries."
             echo "HTTP codes are final responses after following redirects."
             echo "Response bodies are retained as individual files, including error bodies."
           } >> "$OUT/results.txt"
@@ -146,5 +223,5 @@ jobs:
           gh release create "$TAG" "${ASSETS[@]}" \
             --repo "$GH_REPOSITORY" \
             --title "Actions log API probe — run $RUN_ID" \
-            --notes "Endpoint probe results for workflow run $RUN_ID. Each response and generated test file is uploaded directly as an individual release asset. See results.txt for the HTTP outcomes." \
+            --notes "Endpoint probe results for workflow run $RUN_ID. Each response and generated test file is uploaded directly as an individual release asset. See results.txt and step-log-attempts.tsv for the HTTP outcomes." \
             --latest
