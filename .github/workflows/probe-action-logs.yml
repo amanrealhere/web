@@ -1,0 +1,119 @@
+name: Probe Actions log endpoints
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/probe-action-logs.yml"
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create an earlier completed step
+        run: |
+          mkdir -p probe-results
+          printf 'This step completed before the API probes began.\n' > probe-results/known-completed-step.txt
+
+      - name: Probe jobs, step logs, job logs, and run logs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          API_URL: ${{ github.api_url }}
+        shell: bash
+        run: |
+          set -u
+          OUT="$GITHUB_WORKSPACE/probe-results"
+          mkdir -p "$OUT/step-logs" "$OUT/job-logs"
+          API_VERSION="2022-11-28"
+          BASE="$API_URL/repos/$GH_REPOSITORY"
+
+          request() {
+            local url="$1"
+            local output="$2"
+            local code
+            code="$(curl --silent --show-error --location \
+              --header "Accept: application/vnd.github+json" \
+              --header "Authorization: Bearer $GH_TOKEN" \
+              --header "X-GitHub-Api-Version: $API_VERSION" \
+              --output "$output" --write-out '%{http_code}' "$url" || true)"
+            printf '%s' "${code:-curl-error}"
+          }
+
+          echo "Listing jobs and their steps..."
+          JOBS_FILE="$OUT/jobs.json"
+          JOBS_CODE="$(request "$BASE/actions/runs/$RUN_ID/jobs?per_page=100" "$JOBS_FILE")"
+          echo "jobs_and_steps=$JOBS_CODE" | tee "$OUT/results.txt"
+
+          if ! jq -e '.jobs | type == "array"' "$JOBS_FILE" >/dev/null 2>&1; then
+            echo "Could not parse jobs response; response body is in jobs.json" | tee -a "$OUT/results.txt"
+          else
+            jq -r '.jobs[] | [.id, .name, .status, .conclusion] | @tsv' "$JOBS_FILE" > "$OUT/job-index.tsv"
+
+            while IFS=$'\t' read -r JOB_ID JOB_NAME JOB_STATUS JOB_CONCLUSION; do
+              [ -n "$JOB_ID" ] || continue
+              SAFE_JOB="$(printf '%s' "$JOB_NAME" | tr -cs 'A-Za-z0-9._-' '_')"
+
+              echo "Probing complete job logs for $JOB_ID ($JOB_STATUS)..."
+              JOB_FILE="$OUT/job-logs/job-$JOB_ID-$SAFE_JOB.txt"
+              JOB_CODE="$(request "$BASE/actions/jobs/$JOB_ID/logs" "$JOB_FILE")"
+              echo "job_logs job=$JOB_ID status=$JOB_STATUS http=$JOB_CODE file=job-logs/$(basename "$JOB_FILE")" | tee -a "$OUT/results.txt"
+
+              jq -r --arg id "$JOB_ID" '
+                .jobs[] | select((.id|tostring) == $id) |
+                .steps[]? | select(.status == "completed") |
+                [.number, .name] | @tsv
+              ' "$JOBS_FILE" | while IFS=$'\t' read -r STEP_NUMBER STEP_NAME; do
+                [ -n "$STEP_NUMBER" ] || continue
+                SAFE_STEP="$(printf '%s' "$STEP_NAME" | tr -cs 'A-Za-z0-9._-' '_')"
+                STEP_FILE="$OUT/step-logs/job-$JOB_ID-step-$STEP_NUMBER-$SAFE_STEP.txt"
+                echo "Downloading completed step $STEP_NUMBER ($STEP_NAME) from job $JOB_ID..."
+                STEP_CODE="$(request "$BASE/actions/jobs/$JOB_ID/steps/$STEP_NUMBER/logs" "$STEP_FILE")"
+                echo "step_logs job=$JOB_ID step=$STEP_NUMBER name=$STEP_NAME http=$STEP_CODE file=step-logs/$(basename "$STEP_FILE")" | tee -a "$OUT/results.txt"
+              done
+            done < "$OUT/job-index.tsv"
+          fi
+
+          echo "Probing entire workflow-run logs while this run is still active..."
+          RUN_FILE="$OUT/workflow-run-logs.txt"
+          RUN_CODE="$(request "$BASE/actions/runs/$RUN_ID/logs" "$RUN_FILE")"
+          echo "workflow_run_logs run=$RUN_ID http=$RUN_CODE file=workflow-run-logs.txt" | tee -a "$OUT/results.txt"
+
+          {
+            echo
+            echo "Run ID: $RUN_ID"
+            echo "Repository: $GH_REPOSITORY"
+            echo "Workflow: $GITHUB_WORKFLOW"
+            echo "Event: $GITHUB_EVENT_NAME"
+            echo "Probe time (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
+            echo
+            echo "The HTTP code shown is the final response after following redirects."
+          } >> "$OUT/results.txt"
+
+      - name: Publish probe results as a latest GitHub release
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          OUT="$GITHUB_WORKSPACE/probe-results"
+          mkdir -p "$OUT"
+          if [ ! -f "$OUT/results.txt" ]; then
+            printf 'Probe step did not produce results.\n' > "$OUT/results.txt"
+          fi
+
+          TAG="run-$RUN_ID"
+          gh release create "$TAG" "$OUT"/* \
+            --repo "$GH_REPOSITORY" \
+            --title "Actions log API probe — run $RUN_ID" \
+            --notes "Endpoint probe results for workflow run $RUN_ID. See results.txt for HTTP outcomes. The release is marked as latest for easy access." \
+            --latest
