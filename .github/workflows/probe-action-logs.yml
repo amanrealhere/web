@@ -160,10 +160,10 @@ jobs:
               JOB_CODE="$(request "$BASE/actions/jobs/$JOB_ID/logs" "$JOB_FILE")"
               echo "job_logs job=$JOB_ID status=$JOB_STATUS http=$JOB_CODE file=job-logs/$(basename "$JOB_FILE")" | tee -a "$OUT/results.txt"
 
-              # This probe step is step 9. Try every preceding step number (1-8)
+              # This probe step is step 10. Try every preceding step number (1-9)
               # even if the in-progress jobs response reports steps: [].
               : > "$OUT/step-log-attempts.tsv"
-              for STEP_NUMBER in 1 2 3 4 5 6 7 8; do
+              for STEP_NUMBER in 1 2 3 4 5 6 7 8 9; do
                 STEP_NAME="$(awk -F '\t' -v n="$STEP_NUMBER" '$1 == n {print $2; exit}' "$OUT/step-summaries.tsv")"
                 if [ -z "$STEP_NAME" ]; then
                   STEP_NAME="step-$STEP_NUMBER (name unavailable while job is active)"
@@ -193,7 +193,7 @@ jobs:
             echo "Probe time (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
             echo
             echo "Step log URL pattern tested: /actions/jobs/{job_id}/steps/{step_number}/logs"
-            echo "Step numbers 1-8 were attempted regardless of whether the jobs response included step summaries."
+            echo "Step numbers 1-9 were attempted regardless of whether the jobs response included step summaries."
             echo "HTTP codes are final responses after following redirects."
             echo "Response bodies are retained as individual files, including error bodies."
           } >> "$OUT/results.txt"
