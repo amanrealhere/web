@@ -16,8 +16,6 @@ TAG=""; OUTPUT=""; TAG_SET=0
 usage() {
   cat <<USAGE
 GitHub Actions Workflow Log Collector v$VERSION
-
-USAGE
   $0 [OPTIONS] [TAG]
   $0 --tag TAG
   $0 -TAG
@@ -157,7 +155,7 @@ body_to_report() {
 # Globals: STATUS CURL_RC HEADERS BODY VERBOSE REDIRECTS TRANSFER_BYTES ELAPSED.
 curl_call() {
   local label="$1" method="$2" url="$3" out="$4" auth="$5" req="${6:-}" ctype="${7:-}" follow="${8:-0}"
-  local headers="$WORK/headers.$$.${RANDOM}" verbose="$WORK/verbose.$$.${RANDOM}" trace="$WORK/trace.$$.${RANDOM}" meta rc shown_url
+  local headers="$WORK/headers.$$.${RANDOM}" verbose="$WORK/verbose.$$.${RANDOM}" trace="$WORK/trace.$$.${RANDOM}" meta rc
   local -a args
   : > "$headers"; : > "$verbose"; : > "$trace"; : > "$out"
   args=(--silent --show-error --trace-time --connect-timeout 30 --max-time 600 --max-redirs 10
