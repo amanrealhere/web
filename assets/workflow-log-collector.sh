@@ -385,7 +385,7 @@ emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
 emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
-emit 'Verbose HTTP diagnostics are captured; bearer credentials are protected in persisted traces. Actual step-log bodies are preserved as downloaded.'
+emit 'Collector HTTP diagnostics stay in the Actions console and are not written to either report. Actual preceding-job log bodies are preserved as downloaded.'
 
 if fetch_jobs; then
   if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
