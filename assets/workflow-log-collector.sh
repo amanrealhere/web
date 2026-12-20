@@ -36,11 +36,8 @@ REPO_FULL="${GITHUB_REPOSITORY:-}"
 RUN_ID="${GITHUB_RUN_ID:-}"
 ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
 TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" && -n "${COLLECTOR_JOB_CHECK_RUN_ID:-}" ]] || {
-  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, COLLECTOR_JOB_CHECK_RUN_ID, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
-}
-[[ "$COLLECTOR_JOB_CHECK_RUN_ID" =~ ^[0-9]+$ ]] || {
-  echo "ERROR: COLLECTOR_JOB_CHECK_RUN_ID must be a numeric GitHub job/check-run ID." >&2; exit 2;
+[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" && -n "${GITHUB_JOB:-}" ]] || {
+  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_JOB, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
 }
 command -v curl >/dev/null || { echo 'ERROR: curl is required' >&2; exit 2; }
 command -v jq >/dev/null || { echo 'ERROR: jq is required' >&2; exit 2; }
@@ -54,7 +51,7 @@ ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.txt
 REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
-ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; SELF_ID_ERROR=0
+ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""
 # Collector diagnostics go to the Actions console only. Only downloaded logs
 # from preceding jobs are appended directly to the verbose and essential reports.
 log_stream() { cat; }
@@ -179,19 +176,22 @@ fetch_jobs() {
     (( count < 100 )) && break
     page=$((page+1))
   done
-  # job.check_run_id is the current job's numeric ID. GitHub's workflow-jobs
-  # API returns that same identifier as each job object's numeric .id field.
-  # Require exactly one match: never risk collecting this collector job.
+  # The script is standalone: it discovers its own numeric API job ID.
+  # A correctly ordered collector job is the only in_progress job when it
+  # starts (all jobs it depends on have completed). Fail closed if ambiguous.
   jq -n --slurpfile jobs "$JOBS_ARRAY" '{jobs:$jobs[0]}' > "$JOBS_JSON"
-  local self_matches
-  self_matches="$(jq --arg id "$COLLECTOR_JOB_CHECK_RUN_ID" '[.jobs[] | select((.id|tostring)==$id)] | length' "$JOBS_JSON")"
-  if [[ "$self_matches" != 1 ]]; then
-    emit "ERROR: expected exactly one current-job match for ID $COLLECTOR_JOB_CHECK_RUN_ID; found $self_matches. Refusing to collect or publish an incomplete job set."
+  local active_count
+  active_count="$(jq '[.jobs[] | select(.status=="in_progress")] | length' "$JOBS_JSON")"
+  if [[ "$active_count" != 1 ]]; then
+    emit "ERROR: expected exactly one in-progress job (the collector); found $active_count."
+    emit "Run the collector after all target jobs have finished, using needs and if: always()."
     ERRORS=$((ERRORS+1))
     SELF_ID_ERROR=1
     return 1
   fi
-  jq --arg id "$COLLECTOR_JOB_CHECK_RUN_ID" '.jobs |= map(select((.id|tostring)!=$id))' \
+  COLLECTOR_JOB_ID="$(jq -r '.jobs[] | select(.status=="in_progress") | .id' "$JOBS_JSON")"
+  emit "Identified this collector job from the Jobs API: $COLLECTOR_JOB_ID (GITHUB_JOB=$GITHUB_JOB)"
+  jq --arg id "$COLLECTOR_JOB_ID" '.jobs |= map(select((.id|tostring)!=$id))' \
     "$JOBS_JSON" > "$WORK/jobs-filtered.json"
   mv "$WORK/jobs-filtered.json" "$JOBS_JSON"
   JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Other jobs in this run eligible for collection: $JOBS"
@@ -391,7 +391,7 @@ emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
 emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
 emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
-emit "Collector job/check-run ID: $COLLECTOR_JOB_CHECK_RUN_ID"
+emit "GITHUB_JOB: ${GITHUB_JOB:-unknown} (numeric API job ID discovered at runtime)"
 emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
