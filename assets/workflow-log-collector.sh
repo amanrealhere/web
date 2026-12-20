@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.2.0
+# Workflow-wide GitHub Actions step-log collector. Version 0.3.0
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.2.0
+VERSION=0.3.0
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -46,13 +46,16 @@ OWNER="${REPO_FULL%%/*}"; REPO="${REPO_FULL#*/}"
 
 TMP_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
 WORK="$(mktemp -d "$TMP_ROOT/log-collector-${RUN_ID}-${ATTEMPT}.XXXXXX")"
-REPORT="${OUTPUT:-$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}.txt}"
-mkdir -p "$(dirname "$REPORT")"; : > "$REPORT"
-JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
+VERBOSE_REPORT="${OUTPUT:-$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-verbose.txt}"
+ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.txt"
+REPORT="$VERBOSE_REPORT"
+mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
+JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\\n' > "$JOBS_ARRAY"
 ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0
 REPORT_APPEND=1
-log_stream() { if [[ "$REPORT_APPEND" == 1 ]]; then tee -a "$REPORT"; else cat; fi; }
-emit() { printf '%s\n' "$*" | log_stream; }
+log_stream() { if [[ "$REPORT_APPEND" == 1 ]]; then tee -a "$VERBOSE_REPORT"; else cat; fi; }
+emit() { printf '%s\\n' "$*" | log_stream; }
+essential() { printf '%s\\n' "$*" >> "$ESSENTIAL_REPORT"; }
 body_to_report() {
   local title="$1" file="$2"; emit "----- $title -----"
   if [[ -s "$file" ]]; then cat "$file" | log_stream; printf '\n' | log_stream >/dev/null; else emit '[empty body]'; fi
@@ -80,11 +83,11 @@ curl_call() {
   # Full ASCII protocol trace for authenticated GET/API discovery calls. For
   # large log downloads and uploads, verbose headers plus the separately saved
   # body avoid duplicating huge payloads inside the report.
-  if [[ "$method" == GET && "$auth" == api ]]; then args+=(--trace-ascii "$trace"); else args+=(--verbose); fi
+  if [[ "$method" == GET && "$auth" == api ]]; then args+=(--trace "$trace" --trace-time --trace-ids); else args+=(--verbose); fi
 
   shown_url="$url"; if [[ "$auth" == none && "$shown_url" == *\?* ]]; then shown_url="${shown_url%%\?*}?[SIGNED_QUERY_REDACTED]"; fi
   emit ''; emit "========== HTTP: $label =========="; emit "$method $shown_url"
-  emit 'curl: --trace-ascii (full API GET trace) or --verbose (large payload/mutation), --trace-time, --connect-timeout 30, --max-time 600, --max-redirs 10'
+  emit 'curl: full --trace for API GETs with timestamps and transfer IDs; --verbose for payload/mutations; --connect-timeout 30, --max-time 600, --max-redirs 10'
   [[ "$method" != GET ]] || emit "GET retry policy: $RETRIES retries; delay ${RETRY_DELAY}s; retry connection refused"
   if [[ "$auth" == api || "$auth" == upload ]]; then emit 'Authorization: Bearer [REDACTED]'; emit 'Accept: application/vnd.github+json'; emit "X-GitHub-Api-Version: $API_VERSION"; else emit 'Authorization: not sent to signed-download host'; fi
   [[ -z "$ctype" ]] || emit "Content-Type: $ctype"
@@ -98,14 +101,15 @@ curl_call() {
   CURL_RC="$rc"; HEADERS="$headers"
   emit "curl exit=$CURL_RC HTTP=$STATUS redirects=$REDIRECTS bytes=$TRANSFER_BYTES seconds=$ELAPSED"
   if [[ -s "$trace" ]]; then
-    emit '--- full curl ASCII trace (credential values and signed query strings redacted) ---'
-    cat "$trace" | log_stream
-    emit '--- end full curl ASCII trace ---'
+    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\\1[REDACTED]/Ig' "$trace" > "$trace.safe"
+    emit '--- full curl protocol trace (bearer credentials protected) ---'
+    cat "$trace.safe" | log_stream
+    emit '--- end full curl protocol trace ---'
   else
-    emit '--- curl verbose diagnostics (credential values redacted) ---'
-    [[ ! -s "$verbose" ]] || cat "$verbose" | log_stream
+    emit '--- curl verbose diagnostics (bearer credentials protected) ---'
+    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\\1[REDACTED]/Ig' "$verbose" | log_stream
   fi
-  emit '--- response headers (credential values and signed query strings redacted) ---'
+  emit '--- response headers (bearer credentials protected) ---'
   [[ ! -s "$headers" ]] || cat "$headers" | log_stream
   (( rc == 0 )) || { emit "WARNING: curl transport exit code $rc"; ERRORS=$((ERRORS+1)); }
 }
@@ -144,8 +148,12 @@ download_step() {
   fi
   bytes="$(wc -c < "$dest" | tr -d ' ')"; BYTES=$((BYTES+bytes)); SUCCEEDED=$((SUCCEEDED+1))
   emit "Step log retrieved: $bytes bytes"; emit '========== BEGIN ACTUAL STEP LOG BODY (UNMODIFIED) =========='
-  cat "$dest" | log_stream; printf '\n' | log_stream >/dev/null
+  essential "----- BEGIN STEP LOG: job=$jid step=$number name=$name -----"
+  cat "$dest" | log_stream
+  cat "$dest" >> "$ESSENTIAL_REPORT"; printf '\n' >> "$ESSENTIAL_REPORT"
+  printf '\n' | log_stream >/dev/null
   emit '========== END ACTUAL STEP LOG BODY (UNMODIFIED) =========='
+  essential "----- END STEP LOG: job=$jid step=$number -----"
 }
 
 fetch_jobs() {
@@ -179,6 +187,10 @@ process_jobs() {
     emit "JOB: $name"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
     emit "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job") (ID $(jq -r '.runner_id // "unknown"' <<< "$job"))"
     emit "Started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"; emit "Completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"; emit "Step summaries: $n"
+    essential "JOB: $name | id=$jid | status=$status | conclusion=$conclusion"
+    essential "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job")"
+    essential "Started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"
+    essential "Completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"
     [[ -n "$jid" ]] || { emit 'ERROR: job ID missing'; ERRORS=$((ERRORS+1)); continue; }
     if (( n == 0 )); then
       detail="$WORK/job-$jid.json"; url="$API/repos/$OWNER/$REPO/actions/jobs/$jid"
@@ -198,7 +210,12 @@ process_jobs() {
         FALLBACKS=$((FALLBACKS+1)); emit 'No step summaries: trying complete job-log fallback.'
         local fallback="$WORK/job-$jid-fallback.log"
         if download_redirected_log "Complete job log fallback job=$jid" "$API/repos/$OWNER/$REPO/actions/jobs/$jid/logs" "$fallback"; then
-          emit '--------------- COMPLETE JOB LOG FALLBACK ---------------'; cat "$fallback" | log_stream; emit '------------- END COMPLETE JOB LOG FALLBACK -------------'
+          emit '--------------- BEGIN ACTUAL COMPLETE JOB LOG (UNMODIFIED) ---------------'
+          essential "----- BEGIN COMPLETE JOB LOG: job=$jid name=$name -----"
+          cat "$fallback" | log_stream
+          cat "$fallback" >> "$ESSENTIAL_REPORT"; printf '\n' >> "$ESSENTIAL_REPORT"
+          emit '--------------- END ACTUAL COMPLETE JOB LOG (UNMODIFIED) ---------------'
+          essential "----- END COMPLETE JOB LOG: job=$jid -----"
         else emit 'Complete job-log fallback failed.'; ERRORS=$((ERRORS+1)); fi
       elif [[ "$conclusion" == skipped ]]; then emit 'Job skipped; no job log expected.'
       else emit "No step summaries for non-completed job ($status); job log may not yet be available."; ERRORS=$((ERRORS+1)); fi
@@ -213,7 +230,10 @@ process_jobs() {
       sstatus="$(jq -r '.status // "unknown"' <<< "$step")"; sconclusion="$(jq -r '.conclusion // "null"' <<< "$step")"
       sstarted="$(jq -r '.started_at // "unknown"' <<< "$step")"; scompleted="$(jq -r '.completed_at // "unknown"' <<< "$step")"
       emit ''; emit "STEP $sn: $sname"; emit "Number=$sn Status=$sstatus Conclusion=$sconclusion Started=$(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted") Completed=$(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
-      if [[ "$sconclusion" == skipped ]]; then emit 'Skipped step; no log expected.'; SKIPPED=$((SKIPPED+1)); continue; fi
+      essential "  STEP $sn: $sname | status=$sstatus | conclusion=$sconclusion"
+      essential "  Started: $(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted")"
+      essential "  Completed: $(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
+      if [[ "$sconclusion" == skipped ]]; then emit 'Skipped step; no log expected.'; essential '  Step log skipped.'; SKIPPED=$((SKIPPED+1)); continue; fi
       [[ "$sn" =~ ^[0-9]+$ ]] || { emit 'ERROR: invalid step number'; FAILED=$((FAILED+1)); continue; }
       download_step "$jid" "$sn" "$sname" || true
     done < <(jq -c '(.steps//[])|map(select(.status=="completed"))|sort_by(.number)[]' <<< "$job")
@@ -304,8 +324,8 @@ Fallback release tag: $RUN_ID"; fi
 }
 
 publish_report() {
-  local stamp short_sha base asset assets="$WORK/assets.json" old_id name_encoded endpoint page existing suffix
-  local delete_body="$WORK/delete.json" upload_body="$WORK/upload.json" verify="$WORK/verify.json" size actual_size
+  local stamp short_sha base file suffix asset existing page assets="$WORK/assets.json"
+  local upload_body="$WORK/upload.json" verify="$WORK/verify.json" size actual_size
   stamp="$(TZ=Asia/Kolkata date '+%Y%m%d-%H%M%S')"
   short_sha="${GITHUB_SHA:-unknown}"; short_sha="${short_sha:0:7}"
   base="${OWNER}_${REPO}_${RUN_ID}_${stamp}_${short_sha}"
@@ -317,66 +337,26 @@ publish_report() {
     (( $(jq 'length' "$assets") < 100 )) && break
     page=$((page+1))
   done
-  suffix=0; asset="${base}.txt"
-  while jq -e --arg n "$asset" 'any(.[]; .name==$n)' <<< "$existing" >/dev/null; do suffix=$((suffix+1)); asset="${base}-${suffix}.txt"; done
-  size="$(wc -c < "$REPORT" | tr -d ' ')"
   body_to_report 'CURRENT RELEASE ASSETS' "$assets"
-  old_id=''
-  emit "Unique report asset filename: $asset"
-  if [[ -n "$old_id" ]]; then
-    curl_call "Delete existing asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
-    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'DELETE ASSET ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
-  fi
-
-  name_encoded="$(jq -rn --arg n "$asset" '$n|@uri')"; endpoint="$UPLOAD_URL?name=$name_encoded"
-  emit "Initial upload snapshot size: $size bytes"
-  curl_call "Initial upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
-  body_to_report 'INITIAL UPLOAD RESPONSE' "$upload_body"
-  [[ "$STATUS" == 201 && "$CURL_RC" == 0 ]] || { ERRORS=$((ERRORS+1)); return 1; }
-
-  curl_call 'Verify initial release asset upload' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
-  if [[ "$STATUS" == 200 ]]; then
-    body_to_report 'INITIAL UPLOAD VERIFICATION METADATA' "$verify"
-  else
-    body_to_report 'INITIAL UPLOAD VERIFICATION ERROR' "$verify"; ERRORS=$((ERRORS+1)); return 1
-  fi
-
-  # Include the initial upload and verification diagnostics in the final asset.
-  # A final replacement upload follows. Its response is printed to the Actions
-  # console; appending it to the same file after upload would make the asset stale.
-  emit 'Final snapshot note: this report includes the initial asset-upload response and verification. The final replacement upload response is shown in the Actions console.'
-  old_id="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.id' "$verify" | head -n1)"
-  if [[ -n "$old_id" ]]; then
-    curl_call "Replace initial snapshot asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
-    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'FINAL REPLACEMENT DELETE ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
-  fi
-
-  size="$(wc -c < "$REPORT" | tr -d ' ')"
-  REPORT_APPEND=0
-  emit "Final report snapshot: $size bytes; uploading replacement asset now."
-  curl_call "Final upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
-  body_to_report 'FINAL UPLOAD RESPONSE (ACTIONS CONSOLE)' "$upload_body"
-  if [[ "$STATUS" != 201 || "$CURL_RC" != 0 ]]; then
-    REPORT_APPEND=1; body_to_report 'FINAL UPLOAD FAILURE DETAILS' "$upload_body"; ERRORS=$((ERRORS+1)); return 1
-  fi
-
-  curl_call 'Verify final release asset' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
-  if [[ "$STATUS" == 200 ]]; then
+  for file in "$VERBOSE_REPORT" "$ESSENTIAL_REPORT"; do
+    local kind encoded endpoint
+    if [[ "$file" == "$VERBOSE_REPORT" ]]; then kind=verbose; else kind=essential; fi
+    suffix=0; asset="${base}-${kind}.txt"
+    while jq -e --arg n "$asset" 'any(.[]; .name==$n)' <<< "$existing" >/dev/null; do suffix=$((suffix+1)); asset="${base}-${kind}-${suffix}.txt"; done
+    size="$(wc -c < "$file" | tr -d ' ')"
+    emit "Uploading $kind report: $asset ($size bytes)"
+    encoded="$(jq -rn --arg n "$asset" '$n|@uri')"; endpoint="$UPLOAD_URL?name=$encoded"
+    curl_call "Upload $kind report $asset" POST "$endpoint" "$upload_body" upload "$file" 'text/plain; charset=utf-8'
+    body_to_report "$kind REPORT UPLOAD RESPONSE" "$upload_body"
+    [[ "$STATUS" == 201 && "$CURL_RC" == 0 ]] || { ERRORS=$((ERRORS+1)); return 1; }
+    curl_call "Verify uploaded $kind report" GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
+    [[ "$STATUS" == 200 ]] || { body_to_report "$kind REPORT VERIFICATION ERROR" "$verify"; ERRORS=$((ERRORS+1)); return 1; }
     actual_size="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.size' "$verify" | head -n1)"
-    if [[ "$actual_size" == "$size" ]]; then
-      emit "FINAL UPLOAD VERIFIED: $asset ($actual_size bytes); uploaded file matches the final report snapshot."
-    else
-      emit "ERROR: final asset size mismatch; expected=$size actual=${actual_size:-missing}"
-      ERRORS=$((ERRORS+1))
-    fi
-  else
-    emit "ERROR: final release verification failed (HTTP $STATUS)"
-    body_to_report 'FINAL VERIFICATION RESPONSE (ACTIONS CONSOLE)' "$verify"
-    ERRORS=$((ERRORS+1))
-  fi
-  # Keep REPORT_APPEND=0: the on-disk report now matches the final uploaded asset.
+    if [[ "$actual_size" != "$size" ]]; then emit "ERROR: $kind report size mismatch; expected=$size actual=${actual_size:-missing}"; ERRORS=$((ERRORS+1)); return 1; fi
+    emit "VERIFIED: $asset ($actual_size bytes)"
+    existing="$(jq -s '.[0] + [.[1].assets[]?]' <(printf '%s' "$existing") "$verify")"
+  done
 }
-
 emit '================================================================'
 emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
 emit "Version: $VERSION"
@@ -389,9 +369,9 @@ emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNN
 emit "GITHUB_JOB: ${GITHUB_JOB:-unknown}"
 emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
-emit "Report: $REPORT"
+emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
 emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
-emit 'HTTP diagnostics are emitted verbatim; actual step-log bodies are preserved exactly as downloaded.'
+emit 'Verbose HTTP diagnostics are captured; bearer credentials are protected in persisted traces. Actual step-log bodies are preserved as downloaded.'
 
 if fetch_jobs; then
   if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
@@ -400,13 +380,18 @@ else emit 'WARNING: Job discovery failed; continuing to publish diagnostics coll
 emit ''; emit '================ COLLECTION SUMMARY ================'
 emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
 emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+{
+  printf '\\nCOLLECTION SUMMARY\\n'
+  printf 'Jobs discovered: %s\\nStep-log attempts: %s\\nStep logs retrieved: %s\\nStep log failures: %s\\nSteps skipped/excluded: %s\\nWhole-job fallbacks: %s\\nStep-log bytes: %s\\nOther errors: %s\\n' "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
+  printf 'Collection finished: %s\\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+} >> "$ESSENTIAL_REPORT"
 
 if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
 elif select_release; then publish_report || true
 else emit 'ERROR: release selection failed; report remains available locally.'; fi
 
 emit ''; emit '================ FINAL RESULT ================'
-emit "Report: $REPORT"; emit "Jobs: $JOBS | Retrieved step logs: $SUCCEEDED/$ATTEMPTS | Failed step logs: $FAILED | Other errors: $ERRORS"
+emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"; emit "Jobs: $JOBS | Retrieved step logs: $SUCCEEDED/$ATTEMPTS | Failed step logs: $FAILED | Other errors: $ERRORS"
 [[ -z "${RELEASE_HTML:-}" ]] || emit "Release: $RELEASE_HTML"
 if (( ERRORS > 0 || FAILED > 0 )); then emit 'COLLECTOR RESULT: PARTIAL/FAILED'; exit 1; fi
 emit 'COLLECTOR RESULT: SUCCESS'; exit 0
