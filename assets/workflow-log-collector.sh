@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.5.0
+# Workflow-wide GitHub Actions step-log collector. Version 0.5.1
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.5.0
+VERSION=0.5.1
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -56,9 +56,6 @@ OPTIONAL ENVIRONMENT
                        Step-log download attempts (defaults to 3).
   LOG_COLLECTOR_STEP_RETRY_DELAY
                        Delay between step-log attempts in seconds (defaults to 3).
-  LOG_COLLECTOR_JOB_NAME
-                       Exact display name of this collector job. Set this when
-                       multiple jobs may be active at the same time.
 
 REPORTS
   Verbose report       Collector output, complete HTTP diagnostics, response
@@ -70,12 +67,13 @@ REPORTS
 
 BEHAVIOR
   Every job returned for this workflow-run attempt is listed and numbered,
-  including the active collector job. This script does not attempt to retrieve its own log while running; the
-  complete final log is available only after the collector job finishes.
-  Other jobs' completed step logs are retrieved in step-number order. Set
-  LOG_COLLECTOR_JOB_NAME when multiple jobs may be active concurrently; the
-  collector does not assume it is the last job. Downloaded log bodies are
-  copied without modification.
+  including the active collector job. This script does not attempt to retrieve
+  its own log while running; the complete final log is available after the job
+  finishes. Other jobs' completed step logs are retrieved in step-number order.
+  The collector identifies itself from the active job and runner metadata; it
+  does not assume that it is the last job. Downloaded log bodies are copied
+  without modification. No script-level redaction, masking, or censorship is
+  applied to captured HTTP diagnostics or downloaded log bodies.
 
 EXAMPLES
   $0
@@ -130,7 +128,7 @@ ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.log
 REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
-ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; INCOMPLETE_JOBS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""; COLLECTOR_JOB_INDEX=0; COLLECTOR_JOB_NAME="${LOG_COLLECTOR_JOB_NAME:-}"
+ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; INCOMPLETE_JOBS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""; COLLECTOR_JOB_INDEX=0
 # Verbose captures the complete collector console stream and HTTP diagnostics.
 # Essential receives only run/job/step metadata, unmodified downloaded logs,
 # and the final collection summary.
@@ -270,32 +268,26 @@ fetch_jobs() {
   # be retrieved while this script is still executing.
   jq -n --slurpfile jobs "$JOBS_ARRAY" '{jobs:$jobs[0]}' > "$JOBS_JSON"
   JOBS="$(jq '.jobs|length' "$JOBS_JSON")"
-  local active_count named_count runner_count
+  local active_count runner_count
   active_count="$(jq '[.jobs[] | select(.status=="in_progress")] | length' "$JOBS_JSON")"
-  if [[ -n "$COLLECTOR_JOB_NAME" ]]; then
-    named_count="$(jq --arg name "$COLLECTOR_JOB_NAME" '[.jobs[] | select(.name==$name)] | length' "$JOBS_JSON")"
-    if [[ "$named_count" != 1 ]]; then
-      emit "ERROR: LOG_COLLECTOR_JOB_NAME did not identify exactly one job in this run attempt (matches: $named_count)."
-      SELF_ID_ERROR=1; ERRORS=$((ERRORS+1)); return 1
-    fi
-    COLLECTOR_JOB_ID="$(jq -r --arg name "$COLLECTOR_JOB_NAME" '.jobs[] | select(.name==$name) | .id' "$JOBS_JSON")"
-    emit "Identified collector by configured display name: $COLLECTOR_JOB_NAME (job $COLLECTOR_JOB_ID)"
+  runner_count=0
+  if [[ -n "${RUNNER_NAME:-}" ]]; then
+    runner_count="$(jq --arg runner "$RUNNER_NAME" '[.jobs[] | select(.runner_name==$runner)] | length' "$JOBS_JSON")"
+  fi
+
+  # Prefer the unique runner assigned to this executing job. If runner
+  # metadata is not uniquely available, fall back to a single in-progress
+  # job. Never infer identity from job order or assume the collector is last.
+  if [[ "$runner_count" == 1 ]]; then
+    COLLECTOR_JOB_ID="$(jq -r --arg runner "$RUNNER_NAME" '.jobs[] | select(.runner_name==$runner) | .id' "$JOBS_JSON")"
+    emit "Identified collector by unique runner name: $RUNNER_NAME (job $COLLECTOR_JOB_ID)"
   elif [[ "$active_count" == 1 ]]; then
     COLLECTOR_JOB_ID="$(jq -r '.jobs[] | select(.status=="in_progress") | .id' "$JOBS_JSON")"
-    emit "Identified the only active job as the collector: $COLLECTOR_JOB_ID"
+    emit "Identified the only in-progress job as the collector: $COLLECTOR_JOB_ID"
   else
-    runner_count=0
-    if [[ -n "${RUNNER_NAME:-}" ]]; then
-      runner_count="$(jq --arg runner "$RUNNER_NAME" '[.jobs[] | select(.status=="in_progress" and .runner_name==$runner)] | length' "$JOBS_JSON")"
-    fi
-    if [[ "$runner_count" == 1 ]]; then
-      COLLECTOR_JOB_ID="$(jq -r --arg runner "$RUNNER_NAME" '.jobs[] | select(.status=="in_progress" and .runner_name==$runner) | .id' "$JOBS_JSON")"
-      emit "Identified collector by unique active runner: $RUNNER_NAME (job $COLLECTOR_JOB_ID)"
-    else
-      emit "ERROR: cannot uniquely identify collector among $active_count active jobs."
-      emit "Set LOG_COLLECTOR_JOB_NAME to this job's exact display name; no job will be silently omitted."
-      SELF_ID_ERROR=1; ERRORS=$((ERRORS+1)); return 1
-    fi
+    emit "ERROR: cannot uniquely identify collector: active jobs=$active_count; jobs matching this runner=$runner_count."
+    emit "The collector will not guess based on job order; refusing to omit or misidentify a job."
+    SELF_ID_ERROR=1; ERRORS=$((ERRORS+1)); return 1
   fi
   emit "All workflow jobs retained for reporting: $JOBS (collector included)."
 }
@@ -528,7 +520,7 @@ publish_report() {
 emit '================================================================'
 emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
 emit 'REPORT GUIDE'
-emit '  1. Run metadata and collector configuration'
+emit '  1. Run metadata and automatic collector identity detection'
 emit '  2. Workflow-job discovery (complete paginated API response)'
 emit '  3. Numbered index of every job, including this collector'
 emit '  4. Detailed job sections; completed step logs are nested under each job'
@@ -541,12 +533,12 @@ emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
 emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
 emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
-emit "Collector job identity: ${COLLECTOR_JOB_NAME:-automatic active-job detection (or unique runner match)}"
+emit "Collector job identity: automatic detection from unique runner metadata, with a single-active-job fallback"
 emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
 emit 'curl diagnostics: complete API GET traces and full curl verbose output for downloads and mutations; response headers and transfer metadata are captured.'
-emit 'Verbose report includes collector diagnostics, HTTP traces, response headers/bodies, and unmodified downloaded job logs. Essential report contains run/job/step metadata, unmodified downloaded logs, and collection summary.'
+emit 'Verbose report includes complete collector diagnostics, HTTP traces, response headers/bodies, and unmodified downloaded job logs. Essential report contains run/job/step metadata, unmodified downloaded logs, and collection summary.'; emit 'No script-level redaction, masking, censorship, or content filtering is applied to captured diagnostics or downloaded log bodies.'
 
 if fetch_jobs; then
   if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
