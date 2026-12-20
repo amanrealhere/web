@@ -83,7 +83,10 @@ curl_call() {
   # Full ASCII protocol trace for authenticated GET/API discovery calls. For
   # large log downloads and uploads, verbose headers plus the separately saved
   # body avoid duplicating huge payloads inside the report.
-  if [[ "$method" == GET && "$auth" == api ]]; then args+=(--trace-ascii "$trace" --trace-time --trace-ids); else args+=(--verbose); fi
+  if [[ "$method" == GET && "$auth" == api ]]; then args+=(--trace-ascii "$trace" --trace-time --trace-ids)
+  elif [[ "$method" == GET && "$auth" == none ]]; then
+    : # Signed temporary download URLs are credentials; record transfer metrics without tracing the URL.
+  else args+=(--verbose); fi
 
   shown_url="$url"; if [[ "$auth" == none && "$shown_url" == *\?* ]]; then shown_url="${shown_url%%\?*}?[SIGNED_QUERY_REDACTED]"; fi
   emit ''; emit "========== HTTP: $label =========="; emit "$method $shown_url"
@@ -101,7 +104,7 @@ curl_call() {
   CURL_RC="$rc"; HEADERS="$headers"
   emit "curl exit=$CURL_RC HTTP=$STATUS redirects=$REDIRECTS bytes=$TRANSFER_BYTES seconds=$ELAPSED"
   if [[ -s "$trace" ]]; then
-    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\1[REDACTED]/Ig' "$trace" > "$trace.safe"
+    sed -E 's/(Authorization: Bearer )[^[:space:]]+/\1[REDACTED]/Ig' "$trace" > "$trace.safe"
     emit '--- full curl protocol trace (bearer credentials protected) ---'
     cat "$trace.safe" | log_stream
     emit '--- end full curl protocol trace ---'
