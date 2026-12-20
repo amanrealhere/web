@@ -54,7 +54,7 @@ ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.txt
 REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
-ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0
+ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; SELF_ID_ERROR=0
 # Collector diagnostics go to the Actions console only. Only downloaded logs
 # from preceding jobs are appended directly to the verbose and essential reports.
 log_stream() { cat; }
@@ -188,6 +188,7 @@ fetch_jobs() {
   if [[ "$self_matches" != 1 ]]; then
     emit "ERROR: expected exactly one current-job match for ID $COLLECTOR_JOB_CHECK_RUN_ID; found $self_matches. Refusing to collect or publish an incomplete job set."
     ERRORS=$((ERRORS+1))
+    SELF_ID_ERROR=1
     return 1
   fi
   jq --arg id "$COLLECTOR_JOB_CHECK_RUN_ID" '.jobs |= map(select((.id|tostring)!=$id))' \
@@ -410,7 +411,9 @@ emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
   printf 'Collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
-if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
+if (( SELF_ID_ERROR )); then
+  emit 'FATAL: refusing to publish reports because the collector job could not be identified and safely excluded.'
+elif (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
 elif select_release; then publish_report || true
 else emit 'ERROR: release selection failed; report remains available locally.'; fi
 
