@@ -1,4 +1,5 @@
 name: Probe Actions log endpoints
+# Triggered intentionally to run the endpoint probes.
 
 on:
   workflow_dispatch:
