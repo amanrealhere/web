@@ -348,7 +348,14 @@ process_jobs() {
       essential '  Included in total job count and numbering. Its live log cannot be downloaded while this script is running, so retrieval is not attempted.'
       continue
     fi
-    if [[ "$status" != completed ]]; then INCOMPLETE_JOBS=$((INCOMPLETE_JOBS+1)); fi
+    if [[ "$status" != completed ]]; then
+      INCOMPLETE_JOBS=$((INCOMPLETE_JOBS+1))
+      if (( n == 0 )); then
+        emit "Job is not completed (status=$status); it remains listed and numbered, but no log is available to collect yet."
+        essential "  Job not completed (status=$status); listed and numbered, no log retrieved yet."
+        continue
+      fi
+    fi
     if (( n == 0 )); then
       detail="$WORK/job-$jid.json"; url="$API/repos/$OWNER/$REPO/actions/jobs/$jid"
       local detail_try
@@ -363,11 +370,6 @@ process_jobs() {
       done
     fi
     if (( n == 0 )); then
-      if [[ "$status" != completed ]]; then
-        emit "Job is not completed (status=$status); it remains listed and numbered, but no log is available to collect yet."
-        essential "  Job not completed (status=$status); listed and numbered, no log retrieved yet."
-        continue
-      fi
       if [[ "$status" == completed && "$conclusion" != skipped ]]; then
         FALLBACKS=$((FALLBACKS+1)); emit 'No step summaries: trying complete job-log fallback.'
         local fallback="$WORK/job-$jid-fallback.log"
