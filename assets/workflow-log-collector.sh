@@ -56,6 +56,9 @@ OPTIONAL ENVIRONMENT
                        Step-log download attempts (defaults to 3).
   LOG_COLLECTOR_STEP_RETRY_DELAY
                        Delay between step-log attempts in seconds (defaults to 3).
+  LOG_COLLECTOR_JOB_NAME
+                       Exact display name of this collector job. Set this when
+                       multiple jobs may be active at the same time.
 
 REPORTS
   Verbose report       Collector output, complete HTTP diagnostics, response
@@ -66,12 +69,13 @@ REPORTS
   All timestamps are displayed in India Standard Time (IST).
 
 BEHAVIOR
-  The collector identifies its own active job through the Actions Jobs API
-  and excludes it from collection. Run it in a final job that depends on all
-  jobs to be collected and uses if: always().
-  Jobs are numbered in start-time order; completed step logs are retrieved
-  in step-number order. Downloaded log bodies are copied without modification.
-  Collection proceeds to release selection and report publication.
+  Every job returned for this workflow-run attempt is listed and numbered,
+  including the active collector job. Its live log cannot be downloaded while
+  this script is running, so its own log retrieval is intentionally skipped.
+  Other jobs' completed step logs are retrieved in step-number order. Set
+  LOG_COLLECTOR_JOB_NAME when multiple jobs may be active concurrently; the
+  collector does not assume it is the last job. Downloaded log bodies are
+  copied without modification.
 
 EXAMPLES
   $0
@@ -515,6 +519,13 @@ publish_report() {
 }
 emit '================================================================'
 emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
+emit 'REPORT GUIDE'
+emit '  1. Run metadata and collector configuration'
+emit '  2. Workflow-job discovery (complete paginated API response)'
+emit '  3. Numbered index of every job, including this collector'
+emit '  4. Detailed job sections; completed step logs are nested under each job'
+emit '  5. Collection summary and release publication'
+emit '================================================================'
 emit "Version: $VERSION"
 emit "Log collection started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 emit "Repository: $REPO_FULL"
