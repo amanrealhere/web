@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.4.1
+# Workflow-wide GitHub Actions step-log collector. Version 0.4.2
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.4.1
+VERSION=0.4.2
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -69,8 +69,8 @@ BEHAVIOR
   The collector identifies its own active job through the Actions Jobs API
   and excludes it from collection. Run it in a final job that depends on all
   jobs to be collected and uses if: always().
-  Completed step logs are retrieved in step-number order; jobs are processed
-  in start-time order. Downloaded log bodies are copied without modification.
+  Jobs are numbered in start-time order; completed step logs are retrieved
+  in step-number order. Downloaded log bodies are copied without modification.
   Collection proceeds to release selection and report publication.
 
 EXAMPLES
@@ -284,17 +284,18 @@ fetch_jobs() {
 }
 
 process_jobs() {
-  local objfile job jid name status conclusion started completed n detail url step
+  local objfile job jid name status conclusion started completed n detail url step job_index=0
   while IFS= read -r objfile; do
+    job_index=$((job_index+1))
     job="$(cat "$objfile")"; jid="$(jq -r '.id // empty' <<< "$job")"; name="$(jq -r '.name // "(unnamed job)"' <<< "$job")"
     status="$(jq -r '.status // "unknown"' <<< "$job")"; conclusion="$(jq -r '.conclusion // "null"' <<< "$job")"
     started="$(jq -r '.started_at // "unknown"' <<< "$job")"; completed="$(jq -r '.completed_at // "not completed"' <<< "$job")"
     n="$(jq '(.steps // [])|length' <<< "$job")"
     emit ''; emit '################################################################'
-    emit "JOB: $name"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
+    emit "JOB $job_index/$JOBS: $name"; emit "Job number: $job_index of $JOBS"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
     emit "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job") (ID $(jq -r '.runner_id // "unknown"' <<< "$job"))"
     emit "Job started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"; emit "Job completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"; emit "Step summaries: $n"
-    essential "JOB: $name | id=$jid | status=$status | conclusion=$conclusion"
+    essential "JOB $job_index/$JOBS: $name | id=$jid | status=$status | conclusion=$conclusion"
     essential "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job")"
     essential "Job started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"
     essential "Job completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"
@@ -493,7 +494,7 @@ emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step l
 emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 {
   printf '\nCOLLECTION SUMMARY\n'
-  printf 'Jobs discovered: %s\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
+  printf 'Jobs discovered: %s\nJob numbering: 1 through %s (start-time order)\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
   printf 'Log collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
