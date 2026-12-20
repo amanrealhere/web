@@ -70,8 +70,8 @@ REPORTS
 
 BEHAVIOR
   Every job returned for this workflow-run attempt is listed and numbered,
-  including the active collector job. Its live log cannot be downloaded while
-  this script is running, so its own log retrieval is intentionally skipped.
+  including the active collector job. This script does not attempt to retrieve its own log while running; the
+  complete final log is available only after the collector job finishes.
   Other jobs' completed step logs are retrieved in step-number order. Set
   LOG_COLLECTOR_JOB_NAME when multiple jobs may be active concurrently; the
   collector does not assume it is the last job. Downloaded log bodies are
@@ -267,7 +267,7 @@ fetch_jobs() {
     page=$((page+1))
   done
   # Retain every job in the report. The collector's own live log cannot
-  # be downloaded while this script is still executing.
+  # be retrieved while this script is still executing.
   jq -n --slurpfile jobs "$JOBS_ARRAY" '{jobs:$jobs[0]}' > "$JOBS_JSON"
   JOBS="$(jq '.jobs|length' "$JOBS_JSON")"
   local active_count named_count runner_count
@@ -317,7 +317,7 @@ process_jobs() {
     status="$(jq -r '.status // "unknown"' <<< "$job")"
     conclusion="$(jq -r '.conclusion // "null"' <<< "$job")"
     marker=""
-    if [[ "$jid" == "$COLLECTOR_JOB_ID" ]]; then marker=" [COLLECTOR — LIVE LOG UNAVAILABLE]"; COLLECTOR_JOB_INDEX="$index"; fi
+    if [[ "$jid" == "$COLLECTOR_JOB_ID" ]]; then marker=" [COLLECTOR — OWN LOG DEFERRED]"; COLLECTOR_JOB_INDEX="$index"; fi
     emit "$(printf '%02d' "$index")/$JOBS  $name | id=$jid | status=$status | conclusion=$conclusion$marker"
     essential "$(printf '%02d' "$index")/$JOBS  $name | id=$jid | status=$status | conclusion=$conclusion$marker"
   done < <(jq -c '.jobs[]' "$ordered")
@@ -342,10 +342,10 @@ process_jobs() {
       emit ''
       emit 'THIS IS THE LOG-COLLECTOR JOB.'
       emit 'It is included in the workflow job count and numbering.'
-      emit 'Its live log cannot be downloaded while this script is running; its own log retrieval is intentionally not attempted.'
+      emit 'This script does not retrieve its own log while it is running; the complete final log is available only after the collector job finishes.'
       emit 'Other jobs are still processed normally, regardless of this job position.'
       essential '  THIS IS THE LOG-COLLECTOR JOB.'
-      essential '  Included in total job count and numbering. Its live log cannot be downloaded while this script is running, so retrieval is not attempted.'
+      essential '  Included in total job count and numbering. This script does not retrieve its own log while running; the complete final log is available after the collector job finishes.'
       continue
     fi
     if [[ "$status" != completed ]]; then
@@ -553,11 +553,11 @@ if fetch_jobs; then
 else emit 'WARNING: Job discovery failed; continuing to publish diagnostics collected so far.'; fi
 
 emit ''; emit '================ COLLECTION SUMMARY ================'
-emit "Jobs discovered: $JOBS (collector included)"; emit "Job numbering: 1 through $JOBS (start-time order; no job removed from the total)"; emit "Collector job: $COLLECTOR_JOB_ID (job $COLLECTOR_JOB_INDEX of $JOBS)"; emit "Collector job log: not retrieved because this job is running the collector"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Other jobs not completed yet: $INCOMPLETE_JOBS"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
+emit "Jobs discovered: $JOBS (collector included)"; emit "Job numbering: 1 through $JOBS (start-time order; no job removed from the total)"; emit "Collector job: $COLLECTOR_JOB_ID (job $COLLECTOR_JOB_INDEX of $JOBS)"; emit "Collector job log: deferred; this script does not retrieve its own log while running"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Other jobs not completed yet: $INCOMPLETE_JOBS"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
 emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 {
   printf '\nCOLLECTION SUMMARY\n'
-  printf 'Jobs discovered: %s (collector included)\nJob numbering: 1 through %s (start-time order; no job removed from the total)\nCollector job: %s (job %s of %s)\nCollector job log: not retrieved because this job is running the collector\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nOther jobs not completed yet: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$JOBS" "$COLLECTOR_JOB_ID" "$COLLECTOR_JOB_INDEX" "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$INCOMPLETE_JOBS" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
+  printf 'Jobs discovered: %s (collector included)\nJob numbering: 1 through %s (start-time order; no job removed from the total)\nCollector job: %s (job %s of %s)\nCollector job log: deferred; this script does not retrieve its own log while running\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nOther jobs not completed yet: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$JOBS" "$COLLECTOR_JOB_ID" "$COLLECTOR_JOB_INDEX" "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$INCOMPLETE_JOBS" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
   printf 'Log collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
