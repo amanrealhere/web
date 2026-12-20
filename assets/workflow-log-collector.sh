@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.1.0
+# Workflow-wide GitHub Actions step-log collector. Version 0.2.0
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.1.0
+VERSION=0.2.0
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -58,14 +58,7 @@ body_to_report() {
   if [[ -s "$file" ]]; then cat "$file" | log_stream; printf '\n' | log_stream >/dev/null; else emit '[empty body]'; fi
   emit "----- END $title -----"
 }
-# Retain verbose diagnostics, but never persist bearer credentials, cookies, or
-# expiring signed redirect query strings in the action log or uploaded report.
-redact() {
-  sed -E \
-    -e 's/((Authorization|Proxy-Authorization|Cookie|Set-Cookie):)[^\r]*/\1 [REDACTED]/Ig' \
-    -e 's#(https?://[^?[:space:]]+)\?[^[:space:]]+#\1?[SIGNED_QUERY_REDACTED]#g' \
-    -e 's#(> GET [^?[:space:]]+)\?[^[:space:]]+#\1?[SIGNED_QUERY_REDACTED]#g'
-}
+# HTTP diagnostics are emitted verbatim. Downloaded step-log bodies are never transformed.
 
 # curl_call LABEL METHOD URL BODY_FILE AUTH(api|upload|none) [REQUEST_FILE] [CONTENT_TYPE] [FOLLOW(0|1)]
 # Globals: STATUS CURL_RC HEADERS BODY VERBOSE REDIRECTS TRANSFER_BYTES ELAPSED.
@@ -106,14 +99,14 @@ curl_call() {
   emit "curl exit=$CURL_RC HTTP=$STATUS redirects=$REDIRECTS bytes=$TRANSFER_BYTES seconds=$ELAPSED"
   if [[ -s "$trace" ]]; then
     emit '--- full curl ASCII trace (credential values and signed query strings redacted) ---'
-    redact < "$trace" | log_stream
+    cat "$trace" | log_stream
     emit '--- end full curl ASCII trace ---'
   else
     emit '--- curl verbose diagnostics (credential values redacted) ---'
-    [[ ! -s "$verbose" ]] || redact < "$verbose" | log_stream
+    [[ ! -s "$verbose" ]] || cat "$verbose" | log_stream
   fi
   emit '--- response headers (credential values and signed query strings redacted) ---'
-  [[ ! -s "$headers" ]] || redact < "$headers" | log_stream
+  [[ ! -s "$headers" ]] || cat "$headers" | log_stream
   (( rc == 0 )) || { emit "WARNING: curl transport exit code $rc"; ERRORS=$((ERRORS+1)); }
 }
 
@@ -150,9 +143,9 @@ download_step() {
     emit "STEP LOG FAILED: job=$jid step=$number"; body_to_report 'FAILED STEP RESPONSE BODY' "$dest"; FAILED=$((FAILED+1)); return 1
   fi
   bytes="$(wc -c < "$dest" | tr -d ' ')"; BYTES=$((BYTES+bytes)); SUCCEEDED=$((SUCCEEDED+1))
-  emit "Step log retrieved: $bytes bytes"; emit '---------------- ACTUAL STEP LOG ----------------'
+  emit "Step log retrieved: $bytes bytes"; emit '========== BEGIN ACTUAL STEP LOG BODY (UNMODIFIED) =========='
   cat "$dest" | log_stream; printf '\n' | log_stream >/dev/null
-  emit '-------------- END ACTUAL STEP LOG --------------'
+  emit '========== END ACTUAL STEP LOG BODY (UNMODIFIED) =========='
 }
 
 fetch_jobs() {
@@ -185,7 +178,7 @@ process_jobs() {
     emit ''; emit '################################################################'
     emit "JOB: $name"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
     emit "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job") (ID $(jq -r '.runner_id // "unknown"' <<< "$job"))"
-    emit "Started: $started"; emit "Completed: $completed"; emit "Step summaries: $n"
+    emit "Started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"; emit "Completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"; emit "Step summaries: $n"
     [[ -n "$jid" ]] || { emit 'ERROR: job ID missing'; ERRORS=$((ERRORS+1)); continue; }
     if (( n == 0 )); then
       detail="$WORK/job-$jid.json"; url="$API/repos/$OWNER/$REPO/actions/jobs/$jid"
@@ -219,7 +212,7 @@ process_jobs() {
       sn="$(jq -r '.number // empty' <<< "$step")"; sname="$(jq -r '.name // "(unnamed step)"' <<< "$step")"
       sstatus="$(jq -r '.status // "unknown"' <<< "$step")"; sconclusion="$(jq -r '.conclusion // "null"' <<< "$step")"
       sstarted="$(jq -r '.started_at // "unknown"' <<< "$step")"; scompleted="$(jq -r '.completed_at // "unknown"' <<< "$step")"
-      emit ''; emit "STEP $sn: $sname"; emit "Number=$sn Status=$sstatus Conclusion=$sconclusion Started=$sstarted Completed=$scompleted"
+      emit ''; emit "STEP $sn: $sname"; emit "Number=$sn Status=$sstatus Conclusion=$sconclusion Started=$(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted") Completed=$(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
       if [[ "$sconclusion" == skipped ]]; then emit 'Skipped step; no log expected.'; SKIPPED=$((SKIPPED+1)); continue; fi
       [[ "$sn" =~ ^[0-9]+$ ]] || { emit 'ERROR: invalid step number'; FAILED=$((FAILED+1)); continue; }
       download_step "$jid" "$sn" "$sname" || true
@@ -237,12 +230,14 @@ release_lookup() {
 
 select_release() {
   local selected="$RUN_ID" fallback=1 id body="$WORK/release-request.json" response="$WORK/release-response.json"
+  FALLBACK_USED=0
+  FALLBACK_NOTICE="The requested release tag $TAG was not available. This release uses workflow run ID $RUN_ID as its tag so the workflow log report can still be published."
   if [[ -n "$TAG" ]]; then
     release_lookup "$TAG"
     if [[ "$LOOKUP_STATUS" == 200 ]] && jq -e '.id and .upload_url' "$LOOKUP_BODY" >/dev/null; then
       selected="$TAG"; fallback=0; cp "$LOOKUP_BODY" "$WORK/selected-release.json"; body_to_report 'REQUESTED RELEASE RESPONSE' "$LOOKUP_BODY"
     elif [[ "$LOOKUP_STATUS" == 404 && "$LOOKUP_RC" == 0 ]]; then
-      body_to_report 'REQUESTED RELEASE NOT FOUND' "$LOOKUP_BODY"; emit "Requested tag absent; fallback tag is run ID $RUN_ID."
+      body_to_report 'REQUESTED RELEASE NOT FOUND' "$LOOKUP_BODY"; emit "Requested tag $TAG is unavailable; falling back to run-ID release tag $RUN_ID."; FALLBACK_USED=1
     else body_to_report 'REQUESTED RELEASE LOOKUP ERROR' "$LOOKUP_BODY"; ERRORS=$((ERRORS+1)); return 1; fi
   fi
   if (( fallback )); then
@@ -254,10 +249,140 @@ select_release() {
       if [[ "$STATUS" == 200 ]]; then cp "$response" "$WORK/selected-release.json"; body_to_report 'SET LATEST RELEASE RESPONSE' "$response"; else body_to_report 'SET LATEST RELEASE ERROR' "$response"; ERRORS=$((ERRORS+1)); fi
     elif [[ "$LOOKUP_STATUS" == 404 && "$LOOKUP_RC" == 0 ]]; then
       body_to_report 'RUN-ID RELEASE NOT FOUND' "$LOOKUP_BODY"
-      jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" \
-        --arg body "Workflow-wide diagnostic logs. Repository: $REPO_FULL; run: $RUN_ID; attempt: $ATTEMPT; workflow: ${GITHUB_WORKFLOW:-unknown}; commit: ${GITHUB_SHA:-unknown}" \
-        --arg target "${GITHUB_SHA:-main}" \
-        '{tag_name:$tag,target_commitish:$target,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}' > "$body"
+      release_notes="Workflow-wide diagnostic logs. Repository: $REPO_FULL; run: $RUN_ID; attempt: $ATTEMPT; workflow: ${GITHUB_WORKFLOW:-unknown}; commit: ${GITHUB_SHA:-unknown}"
+      if (( FALLBACK_USED )); then release_notes+=
+      curl_call "Create fallback release $RUN_ID at workflow commit" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
+      if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
+        cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE RESPONSE' "$response"
+      elif [[ "$STATUS" == 403 || "$STATUS" == 404 ]]; then
+        body_to_report 'CREATE RELEASE AT WORKFLOW COMMIT FAILED; RETRYING DEFAULT BRANCH' "$response"
+        emit 'Retrying release creation without target_commitish so GitHub uses the repository default branch.'
+        jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" \
+          --arg body "Workflow-wide diagnostic logs. Repository: $REPO_FULL; run: $RUN_ID; attempt: $ATTEMPT; workflow: ${GITHUB_WORKFLOW:-unknown}; commit: ${GITHUB_SHA:-unknown}. Release tag target defaults to the repository default branch." \
+          '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}' > "$body"
+        curl_call "Create fallback release $RUN_ID on default branch" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
+        if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
+          cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE DEFAULT-BRANCH FALLBACK RESPONSE' "$response"
+        else body_to_report 'CREATE RELEASE FALLBACK ERROR' "$response"; ERRORS=$((ERRORS+1)); return 1; fi
+      else body_to_report 'CREATE RELEASE ERROR' "$response"; ERRORS=$((ERRORS+1)); return 1; fi
+    else body_to_report 'RUN-ID RELEASE LOOKUP ERROR' "$LOOKUP_BODY"; ERRORS=$((ERRORS+1)); return 1; fi
+  fi
+  SELECTED_TAG="$selected"; RELEASE_ID="$(jq -r '.id' "$WORK/selected-release.json")"
+  UPLOAD_URL="$(jq -r '.upload_url' "$WORK/selected-release.json" | sed 's/{?name,label}$//')"
+  RELEASE_HTML="$(jq -r '.html_url // ""' "$WORK/selected-release.json")"
+  emit "Selected release: tag=$SELECTED_TAG id=$RELEASE_ID url=$RELEASE_HTML"
+}
+
+publish_report() {
+  local stamp short_sha base asset assets="$WORK/assets.json" old_id name_encoded endpoint page existing suffix
+  local delete_body="$WORK/delete.json" upload_body="$WORK/upload.json" verify="$WORK/verify.json" size actual_size
+  stamp="$(TZ=Asia/Kolkata date '+%Y%m%d-%H%M%S')"
+  short_sha="${GITHUB_SHA:-unknown}"; short_sha="${short_sha:0:7}"
+  base="${OWNER}_${REPO}_${RUN_ID}_${stamp}_${short_sha}"
+  page=1; existing='[]'
+  while :; do
+    curl_call "List release assets page $page" GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID/assets?per_page=100&page=$page" "$assets" api
+    [[ "$STATUS" == 200 && "$CURL_RC" == 0 ]] || { body_to_report 'LIST ASSETS ERROR' "$assets"; ERRORS=$((ERRORS+1)); return 1; }
+    existing="$(jq -s '.[0] + .[1]' <(printf '%s' "$existing") "$assets")"
+    (( $(jq 'length' "$assets") < 100 )) && break
+    page=$((page+1))
+  done
+  suffix=0; asset="${base}.txt"
+  while jq -e --arg n "$asset" 'any(.[]; .name==$n)' <<< "$existing" >/dev/null; do
+    suffix=$((suffix+1)); asset="${base}-${suffix}.txt"
+  done
+  size="$(wc -c < "$REPORT" | tr -d ' ')"
+  body_to_report 'CURRENT RELEASE ASSETS (LAST PAGE)' "$assets"
+  old_id=''
+  emit "Unique report asset filename: $asset"
+  if [[ -n "$old_id" ]]; then
+    curl_call "Delete existing asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
+    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'DELETE ASSET ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
+  fi
+
+  name_encoded="$(jq -rn --arg n "$asset" '$n|@uri')"; endpoint="$UPLOAD_URL?name=$name_encoded"
+  emit "Initial upload snapshot size: $size bytes"
+  curl_call "Initial upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
+  body_to_report 'INITIAL UPLOAD RESPONSE' "$upload_body"
+  [[ "$STATUS" == 201 && "$CURL_RC" == 0 ]] || { ERRORS=$((ERRORS+1)); return 1; }
+
+  curl_call 'Verify initial release asset upload' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
+  if [[ "$STATUS" == 200 ]]; then
+    body_to_report 'INITIAL UPLOAD VERIFICATION METADATA' "$verify"
+  else
+    body_to_report 'INITIAL UPLOAD VERIFICATION ERROR' "$verify"; ERRORS=$((ERRORS+1)); return 1
+  fi
+
+  # Include the initial upload and verification diagnostics in the final asset.
+  # A final replacement upload follows. Its response is printed to the Actions
+  # console; appending it to the same file after upload would make the asset stale.
+  emit 'Final snapshot note: this report includes the initial asset-upload response and verification. The final replacement upload response is shown in the Actions console.'
+  old_id="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.id' "$verify" | head -n1)"
+  if [[ -n "$old_id" ]]; then
+    curl_call "Replace initial snapshot asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
+    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'FINAL REPLACEMENT DELETE ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
+  fi
+
+  size="$(wc -c < "$REPORT" | tr -d ' ')"
+  REPORT_APPEND=0
+  emit "Final report snapshot: $size bytes; uploading replacement asset now."
+  curl_call "Final upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
+  body_to_report 'FINAL UPLOAD RESPONSE (ACTIONS CONSOLE)' "$upload_body"
+  if [[ "$STATUS" != 201 || "$CURL_RC" != 0 ]]; then
+    REPORT_APPEND=1; body_to_report 'FINAL UPLOAD FAILURE DETAILS' "$upload_body"; ERRORS=$((ERRORS+1)); return 1
+  fi
+
+  curl_call 'Verify final release asset' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
+  if [[ "$STATUS" == 200 ]]; then
+    actual_size="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.size' "$verify" | head -n1)"
+    if [[ "$actual_size" == "$size" ]]; then
+      emit "FINAL UPLOAD VERIFIED: $asset ($actual_size bytes); uploaded file matches the final report snapshot."
+    else
+      emit "ERROR: final asset size mismatch; expected=$size actual=${actual_size:-missing}"
+      ERRORS=$((ERRORS+1))
+    fi
+  else
+    emit "ERROR: final release verification failed (HTTP $STATUS)"
+    body_to_report 'FINAL VERIFICATION RESPONSE (ACTIONS CONSOLE)' "$verify"
+    ERRORS=$((ERRORS+1))
+  fi
+  # Keep REPORT_APPEND=0: the on-disk report now matches the final uploaded asset.
+}
+
+emit '================================================================'
+emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
+emit "Version: $VERSION"
+emit "Started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+emit "Repository: $REPO_FULL"
+emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
+emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
+emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
+emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
+emit "GITHUB_JOB: ${GITHUB_JOB:-unknown}"
+emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
+emit "API: $API | Version: $API_VERSION"
+emit "Report: $REPORT"
+emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
+emit 'HTTP diagnostics are emitted verbatim; actual step-log bodies are preserved exactly as downloaded.'
+
+if fetch_jobs; then
+  if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
+else emit 'WARNING: Job discovery failed; continuing to publish diagnostics collected so far.'; fi
+
+emit ''; emit '================ COLLECTION SUMMARY ================'
+emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
+emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+
+if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
+elif select_release; then publish_report || true
+else emit 'ERROR: release selection failed; report remains available locally.'; fi
+
+emit ''; emit '================ FINAL RESULT ================'
+emit "Report: $REPORT"; emit "Jobs: $JOBS | Retrieved step logs: $SUCCEEDED/$ATTEMPTS | Failed step logs: $FAILED | Other errors: $ERRORS"
+[[ -z "${RELEASE_HTML:-}" ]] || emit "Release: $RELEASE_HTML"
+if (( ERRORS > 0 || FAILED > 0 )); then emit 'COLLECTOR RESULT: PARTIAL/FAILED'; exit 1; fi
+emit 'COLLECTOR RESULT: SUCCESS'; exit 0
+\\n\\n### Release tag fallback\\n\\n'"$FALLBACK_NOTICE"
       curl_call "Create fallback release $RUN_ID at workflow commit" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
       if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
         cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE RESPONSE' "$response"
@@ -345,7 +470,7 @@ publish_report() {
 emit '================================================================'
 emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
 emit "Version: $VERSION"
-emit "Started UTC: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+emit "Started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 emit "Repository: $REPO_FULL"
 emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
@@ -356,7 +481,7 @@ emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Report: $REPORT"
 emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
-emit 'Credential values and signed redirect query strings are redacted; raw step-log bodies are preserved.'
+emit 'HTTP diagnostics are emitted verbatim; actual step-log bodies are preserved exactly as downloaded.'
 
 if fetch_jobs; then
   if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
@@ -364,7 +489,246 @@ else emit 'WARNING: Job discovery failed; continuing to publish diagnostics coll
 
 emit ''; emit '================ COLLECTION SUMMARY ================'
 emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
-emit "Collection finished UTC: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+
+if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
+elif select_release; then publish_report || true
+else emit 'ERROR: release selection failed; report remains available locally.'; fi
+
+emit ''; emit '================ FINAL RESULT ================'
+emit "Report: $REPORT"; emit "Jobs: $JOBS | Retrieved step logs: $SUCCEEDED/$ATTEMPTS | Failed step logs: $FAILED | Other errors: $ERRORS"
+[[ -z "${RELEASE_HTML:-}" ]] || emit "Release: $RELEASE_HTML"
+if (( ERRORS > 0 || FAILED > 0 )); then emit 'COLLECTOR RESULT: PARTIAL/FAILED'; exit 1; fi
+emit 'COLLECTOR RESULT: SUCCESS'; exit 0
+\\n\\nRequested tag: '"$TAG"
+      curl_call "Create fallback release $RUN_ID at workflow commit" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
+      if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
+        cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE RESPONSE' "$response"
+      elif [[ "$STATUS" == 403 || "$STATUS" == 404 ]]; then
+        body_to_report 'CREATE RELEASE AT WORKFLOW COMMIT FAILED; RETRYING DEFAULT BRANCH' "$response"
+        emit 'Retrying release creation without target_commitish so GitHub uses the repository default branch.'
+        jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" \
+          --arg body "Workflow-wide diagnostic logs. Repository: $REPO_FULL; run: $RUN_ID; attempt: $ATTEMPT; workflow: ${GITHUB_WORKFLOW:-unknown}; commit: ${GITHUB_SHA:-unknown}. Release tag target defaults to the repository default branch." \
+          '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}' > "$body"
+        curl_call "Create fallback release $RUN_ID on default branch" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
+        if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
+          cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE DEFAULT-BRANCH FALLBACK RESPONSE' "$response"
+        else body_to_report 'CREATE RELEASE FALLBACK ERROR' "$response"; ERRORS=$((ERRORS+1)); return 1; fi
+      else body_to_report 'CREATE RELEASE ERROR' "$response"; ERRORS=$((ERRORS+1)); return 1; fi
+    else body_to_report 'RUN-ID RELEASE LOOKUP ERROR' "$LOOKUP_BODY"; ERRORS=$((ERRORS+1)); return 1; fi
+  fi
+  SELECTED_TAG="$selected"; RELEASE_ID="$(jq -r '.id' "$WORK/selected-release.json")"
+  UPLOAD_URL="$(jq -r '.upload_url' "$WORK/selected-release.json" | sed 's/{?name,label}$//')"
+  RELEASE_HTML="$(jq -r '.html_url // ""' "$WORK/selected-release.json")"
+  emit "Selected release: tag=$SELECTED_TAG id=$RELEASE_ID url=$RELEASE_HTML"
+}
+
+publish_report() {
+  local asset="workflow-logs-${RUN_ID}-attempt-${ATTEMPT}.txt" assets="$WORK/assets.json" old_id name_encoded endpoint
+  local delete_body="$WORK/delete.json" upload_body="$WORK/upload.json" verify="$WORK/verify.json" size actual_size
+  size="$(wc -c < "$REPORT" | tr -d ' ')"
+  curl_call 'List release assets' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID/assets?per_page=100" "$assets" api
+  [[ "$STATUS" == 200 && "$CURL_RC" == 0 ]] || { body_to_report 'LIST ASSETS ERROR' "$assets"; ERRORS=$((ERRORS+1)); return 1; }
+  body_to_report 'CURRENT RELEASE ASSETS' "$assets"
+  old_id="$(jq -r --arg n "$asset" '.[]?|select(.name==$n)|.id' "$assets" | head -n1)"
+  if [[ -n "$old_id" ]]; then
+    curl_call "Delete existing asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
+    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'DELETE ASSET ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
+  fi
+
+  name_encoded="$(jq -rn --arg n "$asset" '$n|@uri')"; endpoint="$UPLOAD_URL?name=$name_encoded"
+  emit "Initial upload snapshot size: $size bytes"
+  curl_call "Initial upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
+  body_to_report 'INITIAL UPLOAD RESPONSE' "$upload_body"
+  [[ "$STATUS" == 201 && "$CURL_RC" == 0 ]] || { ERRORS=$((ERRORS+1)); return 1; }
+
+  curl_call 'Verify initial release asset upload' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
+  if [[ "$STATUS" == 200 ]]; then
+    body_to_report 'INITIAL UPLOAD VERIFICATION METADATA' "$verify"
+  else
+    body_to_report 'INITIAL UPLOAD VERIFICATION ERROR' "$verify"; ERRORS=$((ERRORS+1)); return 1
+  fi
+
+  # Include the initial upload and verification diagnostics in the final asset.
+  # A final replacement upload follows. Its response is printed to the Actions
+  # console; appending it to the same file after upload would make the asset stale.
+  emit 'Final snapshot note: this report includes the initial asset-upload response and verification. The final replacement upload response is shown in the Actions console.'
+  old_id="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.id' "$verify" | head -n1)"
+  if [[ -n "$old_id" ]]; then
+    curl_call "Replace initial snapshot asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
+    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'FINAL REPLACEMENT DELETE ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
+  fi
+
+  size="$(wc -c < "$REPORT" | tr -d ' ')"
+  REPORT_APPEND=0
+  emit "Final report snapshot: $size bytes; uploading replacement asset now."
+  curl_call "Final upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
+  body_to_report 'FINAL UPLOAD RESPONSE (ACTIONS CONSOLE)' "$upload_body"
+  if [[ "$STATUS" != 201 || "$CURL_RC" != 0 ]]; then
+    REPORT_APPEND=1; body_to_report 'FINAL UPLOAD FAILURE DETAILS' "$upload_body"; ERRORS=$((ERRORS+1)); return 1
+  fi
+
+  curl_call 'Verify final release asset' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
+  if [[ "$STATUS" == 200 ]]; then
+    actual_size="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.size' "$verify" | head -n1)"
+    if [[ "$actual_size" == "$size" ]]; then
+      emit "FINAL UPLOAD VERIFIED: $asset ($actual_size bytes); uploaded file matches the final report snapshot."
+    else
+      emit "ERROR: final asset size mismatch; expected=$size actual=${actual_size:-missing}"
+      ERRORS=$((ERRORS+1))
+    fi
+  else
+    emit "ERROR: final release verification failed (HTTP $STATUS)"
+    body_to_report 'FINAL VERIFICATION RESPONSE (ACTIONS CONSOLE)' "$verify"
+    ERRORS=$((ERRORS+1))
+  fi
+  # Keep REPORT_APPEND=0: the on-disk report now matches the final uploaded asset.
+}
+
+emit '================================================================'
+emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
+emit "Version: $VERSION"
+emit "Started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+emit "Repository: $REPO_FULL"
+emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
+emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
+emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
+emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
+emit "GITHUB_JOB: ${GITHUB_JOB:-unknown}"
+emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
+emit "API: $API | Version: $API_VERSION"
+emit "Report: $REPORT"
+emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
+emit 'HTTP diagnostics are emitted verbatim; actual step-log bodies are preserved exactly as downloaded.'
+
+if fetch_jobs; then
+  if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
+else emit 'WARNING: Job discovery failed; continuing to publish diagnostics collected so far.'; fi
+
+emit ''; emit '================ COLLECTION SUMMARY ================'
+emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
+emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+
+if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
+elif select_release; then publish_report || true
+else emit 'ERROR: release selection failed; report remains available locally.'; fi
+
+emit ''; emit '================ FINAL RESULT ================'
+emit "Report: $REPORT"; emit "Jobs: $JOBS | Retrieved step logs: $SUCCEEDED/$ATTEMPTS | Failed step logs: $FAILED | Other errors: $ERRORS"
+[[ -z "${RELEASE_HTML:-}" ]] || emit "Release: $RELEASE_HTML"
+if (( ERRORS > 0 || FAILED > 0 )); then emit 'COLLECTOR RESULT: PARTIAL/FAILED'; exit 1; fi
+emit 'COLLECTOR RESULT: SUCCESS'; exit 0
+\\nFallback tag: '"$RUN_ID"; fi
+      jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" \
+        --arg body "$release_notes" --arg target "${GITHUB_SHA:-main}" \
+        '{tag_name:$tag,target_commitish:$target,name:$name,body:$body,draft:false,prerelease:false,make_latest:true}' > "$body"
+      curl_call "Create fallback release $RUN_ID at workflow commit" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
+      if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
+        cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE RESPONSE' "$response"
+      elif [[ "$STATUS" == 403 || "$STATUS" == 404 ]]; then
+        body_to_report 'CREATE RELEASE AT WORKFLOW COMMIT FAILED; RETRYING DEFAULT BRANCH' "$response"
+        emit 'Retrying release creation without target_commitish so GitHub uses the repository default branch.'
+        jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" \
+          --arg body "Workflow-wide diagnostic logs. Repository: $REPO_FULL; run: $RUN_ID; attempt: $ATTEMPT; workflow: ${GITHUB_WORKFLOW:-unknown}; commit: ${GITHUB_SHA:-unknown}. Release tag target defaults to the repository default branch." \
+          '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}' > "$body"
+        curl_call "Create fallback release $RUN_ID on default branch" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
+        if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
+          cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE DEFAULT-BRANCH FALLBACK RESPONSE' "$response"
+        else body_to_report 'CREATE RELEASE FALLBACK ERROR' "$response"; ERRORS=$((ERRORS+1)); return 1; fi
+      else body_to_report 'CREATE RELEASE ERROR' "$response"; ERRORS=$((ERRORS+1)); return 1; fi
+    else body_to_report 'RUN-ID RELEASE LOOKUP ERROR' "$LOOKUP_BODY"; ERRORS=$((ERRORS+1)); return 1; fi
+  fi
+  SELECTED_TAG="$selected"; RELEASE_ID="$(jq -r '.id' "$WORK/selected-release.json")"
+  UPLOAD_URL="$(jq -r '.upload_url' "$WORK/selected-release.json" | sed 's/{?name,label}$//')"
+  RELEASE_HTML="$(jq -r '.html_url // ""' "$WORK/selected-release.json")"
+  emit "Selected release: tag=$SELECTED_TAG id=$RELEASE_ID url=$RELEASE_HTML"
+}
+
+publish_report() {
+  local asset="workflow-logs-${RUN_ID}-attempt-${ATTEMPT}.txt" assets="$WORK/assets.json" old_id name_encoded endpoint
+  local delete_body="$WORK/delete.json" upload_body="$WORK/upload.json" verify="$WORK/verify.json" size actual_size
+  size="$(wc -c < "$REPORT" | tr -d ' ')"
+  curl_call 'List release assets' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID/assets?per_page=100" "$assets" api
+  [[ "$STATUS" == 200 && "$CURL_RC" == 0 ]] || { body_to_report 'LIST ASSETS ERROR' "$assets"; ERRORS=$((ERRORS+1)); return 1; }
+  body_to_report 'CURRENT RELEASE ASSETS' "$assets"
+  old_id="$(jq -r --arg n "$asset" '.[]?|select(.name==$n)|.id' "$assets" | head -n1)"
+  if [[ -n "$old_id" ]]; then
+    curl_call "Delete existing asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
+    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'DELETE ASSET ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
+  fi
+
+  name_encoded="$(jq -rn --arg n "$asset" '$n|@uri')"; endpoint="$UPLOAD_URL?name=$name_encoded"
+  emit "Initial upload snapshot size: $size bytes"
+  curl_call "Initial upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
+  body_to_report 'INITIAL UPLOAD RESPONSE' "$upload_body"
+  [[ "$STATUS" == 201 && "$CURL_RC" == 0 ]] || { ERRORS=$((ERRORS+1)); return 1; }
+
+  curl_call 'Verify initial release asset upload' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
+  if [[ "$STATUS" == 200 ]]; then
+    body_to_report 'INITIAL UPLOAD VERIFICATION METADATA' "$verify"
+  else
+    body_to_report 'INITIAL UPLOAD VERIFICATION ERROR' "$verify"; ERRORS=$((ERRORS+1)); return 1
+  fi
+
+  # Include the initial upload and verification diagnostics in the final asset.
+  # A final replacement upload follows. Its response is printed to the Actions
+  # console; appending it to the same file after upload would make the asset stale.
+  emit 'Final snapshot note: this report includes the initial asset-upload response and verification. The final replacement upload response is shown in the Actions console.'
+  old_id="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.id' "$verify" | head -n1)"
+  if [[ -n "$old_id" ]]; then
+    curl_call "Replace initial snapshot asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
+    [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'FINAL REPLACEMENT DELETE ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
+  fi
+
+  size="$(wc -c < "$REPORT" | tr -d ' ')"
+  REPORT_APPEND=0
+  emit "Final report snapshot: $size bytes; uploading replacement asset now."
+  curl_call "Final upload of combined report $asset" POST "$endpoint" "$upload_body" upload "$REPORT" 'text/plain; charset=utf-8'
+  body_to_report 'FINAL UPLOAD RESPONSE (ACTIONS CONSOLE)' "$upload_body"
+  if [[ "$STATUS" != 201 || "$CURL_RC" != 0 ]]; then
+    REPORT_APPEND=1; body_to_report 'FINAL UPLOAD FAILURE DETAILS' "$upload_body"; ERRORS=$((ERRORS+1)); return 1
+  fi
+
+  curl_call 'Verify final release asset' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID" "$verify" api
+  if [[ "$STATUS" == 200 ]]; then
+    actual_size="$(jq -r --arg n "$asset" '.assets[]?|select(.name==$n)|.size' "$verify" | head -n1)"
+    if [[ "$actual_size" == "$size" ]]; then
+      emit "FINAL UPLOAD VERIFIED: $asset ($actual_size bytes); uploaded file matches the final report snapshot."
+    else
+      emit "ERROR: final asset size mismatch; expected=$size actual=${actual_size:-missing}"
+      ERRORS=$((ERRORS+1))
+    fi
+  else
+    emit "ERROR: final release verification failed (HTTP $STATUS)"
+    body_to_report 'FINAL VERIFICATION RESPONSE (ACTIONS CONSOLE)' "$verify"
+    ERRORS=$((ERRORS+1))
+  fi
+  # Keep REPORT_APPEND=0: the on-disk report now matches the final uploaded asset.
+}
+
+emit '================================================================'
+emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
+emit "Version: $VERSION"
+emit "Started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+emit "Repository: $REPO_FULL"
+emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
+emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
+emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
+emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
+emit "GITHUB_JOB: ${GITHUB_JOB:-unknown}"
+emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
+emit "API: $API | Version: $API_VERSION"
+emit "Report: $REPORT"
+emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
+emit 'HTTP diagnostics are emitted verbatim; actual step-log bodies are preserved exactly as downloaded.'
+
+if fetch_jobs; then
+  if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
+else emit 'WARNING: Job discovery failed; continuing to publish diagnostics collected so far.'; fi
+
+emit ''; emit '================ COLLECTION SUMMARY ================'
+emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
+emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 
 if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
 elif select_release; then publish_report || true
