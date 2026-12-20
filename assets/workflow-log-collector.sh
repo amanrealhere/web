@@ -297,9 +297,9 @@ $FALLBACK_NOTICE
 Requested tag: $TAG
 Fallback release tag: $RUN_ID"
         fi
-        jq -n --arg body "$release_notes" '{body:$body,make_latest:true}' > "$body"
+        jq -n --arg body "$release_notes" '{body:$body,make_latest:"true"}' > "$body"
       else
-        jq -n '{make_latest:true}' > "$body"
+        jq -n '{make_latest:"true"}' > "$body"
       fi
       curl_call 'Update run-ID release metadata' PATCH "$API/repos/$OWNER/$REPO/releases/$id" "$response" api "$body" application/json
       if [[ "$STATUS" == 200 ]]; then cp "$response" "$WORK/selected-release.json"; body_to_report 'SET LATEST RELEASE RESPONSE' "$response"; else body_to_report 'SET LATEST RELEASE ERROR' "$response"; ERRORS=$((ERRORS+1)); fi
@@ -314,7 +314,7 @@ $FALLBACK_NOTICE
 
 Requested tag: $TAG
 Fallback release tag: $RUN_ID"; fi
-      jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" --arg body "$release_notes" --arg target "${GITHUB_SHA:-main}" '{tag_name:$tag,target_commitish:$target,name:$name,body:$body,draft:false,prerelease:false,make_latest:true}' > "$body"
+      jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" --arg body "$release_notes" --arg target "${GITHUB_SHA:-main}" '{tag_name:$tag,target_commitish:$target,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}' > "$body"
       curl_call "Create fallback release $RUN_ID at workflow commit" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
       if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
         cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE RESPONSE' "$response"
@@ -330,7 +330,7 @@ $FALLBACK_NOTICE
 
 Requested tag: $TAG
 Fallback release tag: $RUN_ID"; fi
-        jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" --arg body "$release_notes" '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:true}' > "$body"
+        jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" --arg body "$release_notes" '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}' > "$body"
         curl_call "Create fallback release $RUN_ID on default branch" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
         if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
           cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE DEFAULT-BRANCH FALLBACK RESPONSE' "$response"
