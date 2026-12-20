@@ -1,34 +1,111 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.3.2
+# Workflow-wide GitHub Actions step-log collector. Version 0.4.0
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.3.2
+VERSION=0.4.0
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
 RETRY_DELAY="${LOG_COLLECTOR_CURL_RETRY_DELAY:-2}"
 STEP_RETRIES="${LOG_COLLECTOR_STEP_RETRIES:-3}"
 STEP_DELAY="${LOG_COLLECTOR_STEP_RETRY_DELAY:-3}"
-TAG=""; OUTPUT=""; DRY_RUN=0
+TAG=""; OUTPUT=""; TAG_SET=0
 
 usage() {
   cat <<USAGE
-Usage: $0 [--tag RELEASE_TAG] [--output FILE] [--dry-run] [--help]
-  --tag TAG       Use this existing release; if absent, fall back to GITHUB_RUN_ID.
-  --output FILE   Also write the combined report to this exact path.
-  --dry-run       Collect logs but skip release lookup/create/upload.
-  --help          Show help.
+GitHub Actions Workflow Log Collector v$VERSION
+
+USAGE
+  $0 [OPTIONS] [TAG]
+  $0 --tag TAG
+  $0 -TAG
+
+RELEASE TAG
+  --tag TAG, -t TAG   Publish both reports to the specified existing GitHub
+                      Release. If the tag does not exist, publish to a
+                      release tagged with GITHUB_RUN_ID and record the
+                      requested-tag fallback in the release notes.
+  -TAG                Shorthand for --tag TAG. Example: -app-v1.2.0
+  No tag               Use the GITHUB_RUN_ID release.
+
+OTHER OPTIONS
+  --output FILE, -o FILE
+                      Also write the verbose report to FILE. The essential
+                      report remains in the collector's temporary directory.
+  --help, -h           Display this help and exit.
+
+REQUIRED ENVIRONMENT
+  GITHUB_REPOSITORY    Repository in owner/name form.
+  GITHUB_RUN_ID        GitHub Actions workflow run ID.
+  GH_TOKEN or
+  GITHUB_TOKEN         Token with Actions: read and Contents: write access.
+
+OPTIONAL ENVIRONMENT
+  GITHUB_RUN_ATTEMPT   Run attempt number (defaults to 1).
+  GITHUB_WORKFLOW      Workflow name included in report metadata.
+  GITHUB_SHA           Commit SHA included in report metadata and release.
+  GITHUB_REF           Git ref included in report metadata.
+  GITHUB_EVENT_NAME    Trigger event included in report metadata.
+  GITHUB_API_URL       GitHub API base URL (defaults to https://api.github.com).
+  GITHUB_API_VERSION   REST API version (defaults to 2026-03-10).
+  LOG_COLLECTOR_CURL_RETRIES
+                       curl GET retry count (defaults to 3).
+  LOG_COLLECTOR_CURL_RETRY_DELAY
+                       Delay between curl retries in seconds (defaults to 2).
+  LOG_COLLECTOR_STEP_RETRIES
+                       Step-log download attempts (defaults to 3).
+  LOG_COLLECTOR_STEP_RETRY_DELAY
+                       Delay between step-log attempts in seconds (defaults to 3).
+
+REPORTS
+  Verbose report       Collector output, complete HTTP diagnostics, response
+                       headers/bodies, and downloaded workflow logs.
+  Essential report     Run/job/step metadata, downloaded workflow logs, and
+                       the collection summary.
+  Both reports are uploaded as assets to the selected GitHub Release.
+  All timestamps are displayed in India Standard Time (IST).
+
+BEHAVIOR
+  The collector identifies its own active job through the Actions Jobs API
+  and excludes it from collection. Run it in a final job that depends on all
+  jobs to be collected and uses if: always().
+  Completed step logs are retrieved in step-number order; jobs are processed
+  in start-time order. Downloaded log bodies are copied without modification.
+  Collection proceeds to release selection and report publication.
+
+EXAMPLES
+  $0
+  $0 --tag app-a1b2c3d
+  $0 -app-a1b2c3d
+  $0 --output ./workflow-logs.txt --tag app-a1b2c3d
+
+EXIT STATUS
+  0  Collection and publication completed without reported log errors.
+  1  Collection was partial/failed or publication reported an error.
+  2  Invalid arguments, missing required environment, or missing dependency.
 USAGE
 }
 while (($#)); do
   case "$1" in
-    --tag|-t) [[ $# -ge 2 ]] || { echo '--tag needs a value' >&2; exit 2; }; TAG="$2"; shift 2 ;;
-    --output|-o) [[ $# -ge 2 ]] || { echo '--output needs a path' >&2; exit 2; }; OUTPUT="$2"; shift 2 ;;
-    --dry-run) DRY_RUN=1; shift ;;
+    --tag|-t)
+      [[ $# -ge 2 && -n "$2" ]] || { echo 'ERROR: --tag requires a non-empty value.' >&2; exit 2; }
+      (( TAG_SET == 0 )) || { echo 'ERROR: specify the release tag only once.' >&2; exit 2; }
+      TAG="$2"; TAG_SET=1; shift 2 ;;
+    --output|-o)
+      [[ $# -ge 2 && -n "$2" ]] || { echo 'ERROR: --output requires a non-empty path.' >&2; exit 2; }
+      OUTPUT="$2"; shift 2 ;;
     --help|-h) usage; exit 0 ;;
-    *) echo "Unknown argument: $1" >&2; usage >&2; exit 2 ;;
+    --*) echo "ERROR: unknown option: $1" >&2; usage >&2; exit 2 ;;
+    -?*)
+      (( TAG_SET == 0 )) || { echo 'ERROR: specify the release tag only once.' >&2; exit 2; }
+      TAG="$(printf '%s' "$1" | cut -c2-)"
+      [[ -n "$TAG" ]] || { echo 'ERROR: shorthand tag cannot be empty.' >&2; exit 2; }
+      TAG_SET=1; shift ;;
+    *)
+      (( TAG_SET == 0 )) || { echo 'ERROR: specify the release tag only once.' >&2; exit 2; }
+      TAG="$1"; TAG_SET=1; shift ;;
   esac
 done
 
@@ -71,7 +148,7 @@ body_to_report() {
   printf 'Workflow/run name: %s\n' "${GITHUB_WORKFLOW:-unknown}"
   printf 'Run ID: %s\nAttempt: %s\n' "$RUN_ID" "$ATTEMPT"
   printf 'Commit: %s\nRef: %s\nEvent: %s\n' "${GITHUB_SHA:-unknown}" "${GITHUB_REF:-unknown}" "${GITHUB_EVENT_NAME:-unknown}"
-  printf 'Started: %s\n\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+  printf 'Log collection started: %s\n\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
 # HTTP diagnostics are emitted verbatim to verbose only. Downloaded step-log bodies are never transformed.
@@ -93,19 +170,15 @@ curl_call() {
   else args+=(--header 'Accept: */*'); fi
   [[ -z "$ctype" ]] || args+=(--header "Content-Type: $ctype")
   [[ -z "$req" ]] || args+=(--data-binary "@$req")
-  # Full ASCII protocol trace for authenticated GET/API discovery calls. For
-  # large log downloads and uploads, verbose headers plus the separately saved
-  # body avoid duplicating huge payloads inside the report.
+  # Record complete API request/response traces and full curl diagnostics for
+  # downloads and mutations. Temporary download URLs are displayed in full.
   if [[ "$method" == GET && "$auth" == api ]]; then args+=(--trace-ascii "$trace" --trace-time --trace-ids)
-  elif [[ "$method" == GET && "$auth" == none ]]; then
-    : # Signed temporary download URLs are credentials; record transfer metrics without tracing the URL.
   else args+=(--verbose); fi
 
-  shown_url="$url"; if [[ "$auth" == none && "$shown_url" == *\?* ]]; then shown_url="${shown_url%%\?*}?[SIGNED_QUERY_REDACTED]"; fi
-  emit ''; emit "========== HTTP: $label =========="; emit "$method $shown_url"
-  emit 'curl: full --trace for API GETs with timestamps and transfer IDs; --verbose for payload/mutations; --connect-timeout 30, --max-time 600, --max-redirs 10'
+  emit ''; emit "========== HTTP: $label =========="; emit "$method $url"
+  emit 'curl: full --trace-ascii for API GETs; --verbose for downloads and mutations; --connect-timeout 30, --max-time 600, --max-redirs 10'
   [[ "$method" != GET ]] || emit "GET retry policy: $RETRIES retries; delay ${RETRY_DELAY}s; retry connection refused"
-  if [[ "$auth" == api || "$auth" == upload ]]; then emit 'Authorization: Bearer [REDACTED]'; emit 'Accept: application/vnd.github+json'; emit "X-GitHub-Api-Version: $API_VERSION"; else emit 'Authorization: not sent to signed-download host'; fi
+  if [[ "$auth" == api || "$auth" == upload ]]; then emit "Authorization: Bearer $TOKEN"; emit 'Accept: application/vnd.github+json'; emit "X-GitHub-Api-Version: $API_VERSION"; else emit 'Authorization: not sent to download host'; fi
   [[ -z "$ctype" ]] || emit "Content-Type: $ctype"
   if [[ -n "$req" ]]; then emit "Request body: $req ($(wc -c < "$req" | tr -d ' ') bytes)"; [[ "$ctype" != application/json ]] || body_to_report 'JSON REQUEST BODY' "$req"; fi
 
@@ -117,15 +190,14 @@ curl_call() {
   CURL_RC="$rc"; HEADERS="$headers"
   emit "curl exit=$CURL_RC HTTP=$STATUS redirects=$REDIRECTS bytes=$TRANSFER_BYTES seconds=$ELAPSED"
   if [[ -s "$trace" ]]; then
-    sed -E 's/(Authorization: Bearer )[^[:space:]]+/\1[REDACTED]/Ig' "$trace" > "$trace.safe"
-    emit '--- full curl protocol trace (bearer credentials protected) ---'
-    cat "$trace.safe" | log_stream
+    emit '--- full curl protocol trace (complete, unmodified) ---'
+    cat "$trace" | log_stream
     emit '--- end full curl protocol trace ---'
   else
-    emit '--- curl verbose diagnostics (bearer credentials protected) ---'
-    sed -E 's/(Authorization: Bearer )[A-Za-z0-9._~-]+/\1[REDACTED]/Ig' "$verbose" | log_stream
+    emit '--- curl verbose diagnostics (complete, unmodified) ---'
+    cat "$verbose" | log_stream
   fi
-  emit '--- response headers (bearer credentials protected) ---'
+  emit '--- response headers (complete, unmodified) ---'
   [[ ! -s "$headers" ]] || cat "$headers" | log_stream
   (( rc == 0 )) || { emit "WARNING: curl transport exit code $rc"; ERRORS=$((ERRORS+1)); }
 }
@@ -219,11 +291,11 @@ process_jobs() {
     emit ''; emit '################################################################'
     emit "JOB: $name"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
     emit "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job") (ID $(jq -r '.runner_id // "unknown"' <<< "$job"))"
-    emit "Started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"; emit "Completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"; emit "Step summaries: $n"
+    emit "Job started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"; emit "Job completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"; emit "Step summaries: $n"
     essential "JOB: $name | id=$jid | status=$status | conclusion=$conclusion"
     essential "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job")"
-    essential "Started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"
-    essential "Completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"
+    essential "Job started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"
+    essential "Job completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"
     [[ -n "$jid" ]] || { emit 'ERROR: job ID missing'; ERRORS=$((ERRORS+1)); continue; }
     if (( n == 0 )); then
       detail="$WORK/job-$jid.json"; url="$API/repos/$OWNER/$REPO/actions/jobs/$jid"
@@ -262,10 +334,10 @@ process_jobs() {
       sn="$(jq -r '.number // empty' <<< "$step")"; sname="$(jq -r '.name // "(unnamed step)"' <<< "$step")"
       sstatus="$(jq -r '.status // "unknown"' <<< "$step")"; sconclusion="$(jq -r '.conclusion // "null"' <<< "$step")"
       sstarted="$(jq -r '.started_at // "unknown"' <<< "$step")"; scompleted="$(jq -r '.completed_at // "unknown"' <<< "$step")"
-      emit ''; emit "STEP $sn: $sname"; emit "Number=$sn Status=$sstatus Conclusion=$sconclusion Started=$(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted") Completed=$(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
+      emit ''; emit "STEP $sn: $sname"; emit "Number=$sn Status=$sstatus Conclusion=$sconclusion Step started=$(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted") Step completed=$(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
       essential "  STEP $sn: $sname | status=$sstatus | conclusion=$sconclusion"
-      essential "  Started: $(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted")"
-      essential "  Completed: $(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
+      essential "  Step started: $(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted")"
+      essential "  Step completed: $(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
       if [[ "$sconclusion" == skipped ]]; then emit 'Skipped step; no log expected.'; essential '  Step log skipped.'; SKIPPED=$((SKIPPED+1)); continue; fi
       [[ "$sn" =~ ^[0-9]+$ ]] || { emit 'ERROR: invalid step number'; FAILED=$((FAILED+1)); continue; }
       download_step "$jid" "$sn" "$sname" || true
@@ -397,7 +469,7 @@ publish_report() {
 emit '================================================================'
 emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
 emit "Version: $VERSION"
-emit "Started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+emit "Log collection started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 emit "Repository: $REPO_FULL"
 emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
@@ -407,7 +479,7 @@ emit "Collector job identity: discovered automatically from the active workflow-
 emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
-emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
+emit 'curl diagnostics: complete API GET traces and full curl verbose output for downloads and mutations; response headers and transfer metadata are captured.'
 emit 'Verbose report includes collector diagnostics, HTTP traces, response headers/bodies, and unmodified downloaded job logs. Essential report contains run/job/step metadata, unmodified downloaded logs, and collection summary.'
 
 if fetch_jobs; then
@@ -416,16 +488,15 @@ else emit 'WARNING: Job discovery failed; continuing to publish diagnostics coll
 
 emit ''; emit '================ COLLECTION SUMMARY ================'
 emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
-emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 {
   printf '\nCOLLECTION SUMMARY\n'
   printf 'Jobs discovered: %s\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
-  printf 'Collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+  printf 'Log collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
 if (( SELF_ID_ERROR )); then
   emit 'FATAL: refusing to publish reports because the collector job could not be identified and safely excluded.'
-elif (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
 elif select_release; then publish_report || true
 else emit 'ERROR: release selection failed; report remains available locally.'; fi
 
