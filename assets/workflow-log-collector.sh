@@ -180,7 +180,11 @@ curl_call() {
   [[ "$method" != GET ]] || emit "GET retry policy: $RETRIES retries; delay ${RETRY_DELAY}s; retry connection refused"
   if [[ "$auth" == api || "$auth" == upload ]]; then emit "Authorization: Bearer $TOKEN"; emit 'Accept: application/vnd.github+json'; emit "X-GitHub-Api-Version: $API_VERSION"; else emit 'Authorization: not sent to download host'; fi
   [[ -z "$ctype" ]] || emit "Content-Type: $ctype"
-  if [[ -n "$req" ]]; then emit "Request body: $req ($(wc -c < "$req" | tr -d ' ') bytes)"; [[ "$ctype" != application/json ]] || body_to_report 'JSON REQUEST BODY' "$req"; fi
+  if [[ -n "$req" ]]; then
+    req_bytes="$(wc -c < "$req" | tr -d ' ')"
+    emit "Request body: $req (${req_bytes} bytes)"
+    [[ "$ctype" != application/json ]] || body_to_report 'JSON REQUEST BODY' "$req"
+  fi
 
   set +e; meta="$(curl "${args[@]}" "$url" 2>"$verbose")"; rc=$?; set -e
   STATUS="$(printf '%s' "$meta" | sed -n 's/.*__META__\([0-9][0-9][0-9]\).*/\1/p' | tail -n1)"; STATUS="${STATUS:-000}"
