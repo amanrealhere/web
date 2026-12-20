@@ -130,7 +130,7 @@ ESSENTIAL_REPORT="$WORK/workflow-logs-${RUN_ID}-attempt-${ATTEMPT}-essential.log
 REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
-ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""; COLLECTOR_JOB_INDEX=0; COLLECTOR_JOB_NAME="${LOG_COLLECTOR_JOB_NAME:-}"
+ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; INCOMPLETE_JOBS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""; COLLECTOR_JOB_INDEX=0; COLLECTOR_JOB_NAME="${LOG_COLLECTOR_JOB_NAME:-}"
 # Verbose captures the complete collector console stream and HTTP diagnostics.
 # Essential receives only run/job/step metadata, unmodified downloaded logs,
 # and the final collection summary.
@@ -362,6 +362,12 @@ process_jobs() {
       done
     fi
     if (( n == 0 )); then
+      if [[ "$status" != completed ]]; then
+        INCOMPLETE_JOBS=$((INCOMPLETE_JOBS+1))
+        emit "Job is not completed (status=$status); it remains listed and numbered, but no log is available to collect yet."
+        essential "  Job not completed (status=$status); listed and numbered, no log retrieved yet."
+        continue
+      fi
       if [[ "$status" == completed && "$conclusion" != skipped ]]; then
         FALLBACKS=$((FALLBACKS+1)); emit 'No step summaries: trying complete job-log fallback.'
         local fallback="$WORK/job-$jid-fallback.log"
@@ -545,11 +551,11 @@ if fetch_jobs; then
 else emit 'WARNING: Job discovery failed; continuing to publish diagnostics collected so far.'; fi
 
 emit ''; emit '================ COLLECTION SUMMARY ================'
-emit "Jobs discovered: $JOBS (collector included)"; emit "Job numbering: 1 through $JOBS (start-time order; no job removed from the total)"; emit "Collector job: $COLLECTOR_JOB_ID (job $COLLECTOR_JOB_INDEX of $JOBS)"; emit "Collector job log: not retrieved because this job is running the collector"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
+emit "Jobs discovered: $JOBS (collector included)"; emit "Job numbering: 1 through $JOBS (start-time order; no job removed from the total)"; emit "Collector job: $COLLECTOR_JOB_ID (job $COLLECTOR_JOB_INDEX of $JOBS)"; emit "Collector job log: not retrieved because this job is running the collector"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Other jobs not completed yet: $INCOMPLETE_JOBS"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
 emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 {
   printf '\nCOLLECTION SUMMARY\n'
-  printf 'Jobs discovered: %s (collector included)\nJob numbering: 1 through %s (start-time order; no job removed from the total)\nCollector job: %s (job %s of %s)\nCollector job log: not retrieved because this job is running the collector\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$JOBS" "$COLLECTOR_JOB_ID" "$COLLECTOR_JOB_INDEX" "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
+  printf 'Jobs discovered: %s (collector included)\nJob numbering: 1 through %s (start-time order; no job removed from the total)\nCollector job: %s (job %s of %s)\nCollector job log: not retrieved because this job is running the collector\nStep-log attempts: %s\nStep logs retrieved: %s\nStep log failures: %s\nOther jobs not completed yet: %s\nSteps skipped/excluded: %s\nWhole-job fallbacks: %s\nStep-log bytes: %s\nOther errors: %s\n' "$JOBS" "$JOBS" "$COLLECTOR_JOB_ID" "$COLLECTOR_JOB_INDEX" "$JOBS" "$ATTEMPTS" "$SUCCEEDED" "$FAILED" "$INCOMPLETE_JOBS" "$SKIPPED" "$FALLBACKS" "$BYTES" "$ERRORS"
   printf 'Log collection finished: %s\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
