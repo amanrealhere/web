@@ -112,7 +112,9 @@ jobs:
           fi
 
           TAG="run-$RUN_ID"
-          gh release create "$TAG" "$OUT"/* \
+          ARCHIVE="$GITHUB_WORKSPACE/probe-results-$RUN_ID.tar.gz"
+          tar -czf "$ARCHIVE" -C "$GITHUB_WORKSPACE" probe-results
+          gh release create "$TAG" "$OUT/results.txt" "$ARCHIVE" \
             --repo "$GH_REPOSITORY" \
             --title "Actions log API probe — run $RUN_ID" \
             --notes "Endpoint probe results for workflow run $RUN_ID. See results.txt for HTTP outcomes. The release is marked as latest for easy access." \
