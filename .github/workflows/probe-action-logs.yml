@@ -15,10 +15,33 @@ jobs:
   probe:
     runs-on: ubuntu-latest
     steps:
-      - name: Create an earlier completed step
+      - name: Prepare probe workspace
+        shell: bash
         run: |
           mkdir -p probe-results
-          printf 'This step completed before the API probes began.\n' > probe-results/known-completed-step.txt
+          {
+            echo "This file was created by the prepare step."
+            echo "Run: $GITHUB_RUN_ID"
+          } > probe-results/prepare.txt
+
+      - name: Print a small diagnostic
+        shell: bash
+        run: |
+          echo "Hello from the Actions log endpoint probe."
+          echo "Runner: $RUNNER_OS"
+          echo "Repository: $GITHUB_REPOSITORY"
+
+      - name: Generate a sample output file
+        shell: bash
+        run: |
+          printf 'alpha\nbeta\ngamma\n' > probe-results/sample-output.txt
+          echo "Generated sample-output.txt"
+
+      - name: Show generated file metadata
+        shell: bash
+        run: |
+          ls -lah probe-results
+          sha256sum probe-results/*
 
       - name: Probe jobs, step logs, job logs, and run logs
         env:
@@ -54,7 +77,7 @@ jobs:
           if ! jq -e '.jobs | type == "array"' "$JOBS_FILE" >/dev/null 2>&1; then
             echo "Could not parse jobs response; response body is in jobs.json" | tee -a "$OUT/results.txt"
           else
-            jq -r '.jobs[] | [.id, .name, .status, .conclusion] | @tsv' "$JOBS_FILE" > "$OUT/job-index.tsv"
+            jq -r '.jobs[] | [.id, .name, .status, (.conclusion // "")] | @tsv' "$JOBS_FILE" > "$OUT/job-index.tsv"
 
             while IFS=$'\t' read -r JOB_ID JOB_NAME JOB_STATUS JOB_CONCLUSION; do
               [ -n "$JOB_ID" ] || continue
@@ -93,10 +116,11 @@ jobs:
             echo "Event: $GITHUB_EVENT_NAME"
             echo "Probe time (UTC): $(date -u +'%Y-%m-%dT%H:%M:%SZ')"
             echo
-            echo "The HTTP code shown is the final response after following redirects."
+            echo "HTTP codes are final responses after following redirects."
+            echo "Response bodies are retained as individual files, including error bodies."
           } >> "$OUT/results.txt"
 
-      - name: Publish probe results as a latest GitHub release
+      - name: Publish every result file directly as a latest GitHub release
         if: always()
         env:
           GH_TOKEN: ${{ github.token }}
@@ -111,11 +135,15 @@ jobs:
             printf 'Probe step did not produce results.\n' > "$OUT/results.txt"
           fi
 
-          TAG="run-$RUN_ID"
-          ARCHIVE="$GITHUB_WORKSPACE/probe-results-$RUN_ID.tar.gz"
-          tar -czf "$ARCHIVE" -C "$GITHUB_WORKSPACE" probe-results
-          gh release create "$TAG" "$OUT/results.txt" "$ARCHIVE" \
+          TAG="$RUN_ID"
+          mapfile -d '' ASSETS < <(find "$OUT" -type f -print0 | sort -z)
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "No result files were produced; refusing to create an empty release."
+            exit 1
+          fi
+
+          gh release create "$TAG" "${ASSETS[@]}" \
             --repo "$GH_REPOSITORY" \
             --title "Actions log API probe — run $RUN_ID" \
-            --notes "Endpoint probe results for workflow run $RUN_ID. See results.txt for HTTP outcomes. The release is marked as latest for easy access." \
+            --notes "Endpoint probe results for workflow run $RUN_ID. Each response and generated test file is uploaded directly as an individual release asset. See results.txt for the HTTP outcomes." \
             --latest
