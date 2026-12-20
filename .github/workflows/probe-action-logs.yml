@@ -1,6 +1,6 @@
 name: Probe Actions log endpoints
 # Triggered intentionally to run the endpoint probes.
-# This revision is the deliberate CI trigger for the expanded step-log experiment.
+# Final probe revision: preserve non-empty release assets and test step logs 1-9.
 
 on:
   workflow_dispatch:
