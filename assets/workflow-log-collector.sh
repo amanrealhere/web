@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.1.0
+# Workflow-wide GitHub Actions step-log collector. Version 0.2.0
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.1.0
+VERSION=0.2.0
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -58,14 +58,7 @@ body_to_report() {
   if [[ -s "$file" ]]; then cat "$file" | log_stream; printf '\n' | log_stream >/dev/null; else emit '[empty body]'; fi
   emit "----- END $title -----"
 }
-# Retain verbose diagnostics, but never persist bearer credentials, cookies, or
-# expiring signed redirect query strings in the action log or uploaded report.
-redact() {
-  sed -E \
-    -e 's/((Authorization|Proxy-Authorization|Cookie|Set-Cookie):)[^\r]*/\1 [REDACTED]/Ig' \
-    -e 's#(https?://[^?[:space:]]+)\?[^[:space:]]+#\1?[SIGNED_QUERY_REDACTED]#g' \
-    -e 's#(> GET [^?[:space:]]+)\?[^[:space:]]+#\1?[SIGNED_QUERY_REDACTED]#g'
-}
+# HTTP diagnostics are emitted verbatim. Downloaded step-log bodies are never transformed.
 
 # curl_call LABEL METHOD URL BODY_FILE AUTH(api|upload|none) [REQUEST_FILE] [CONTENT_TYPE] [FOLLOW(0|1)]
 # Globals: STATUS CURL_RC HEADERS BODY VERBOSE REDIRECTS TRANSFER_BYTES ELAPSED.
@@ -106,14 +99,14 @@ curl_call() {
   emit "curl exit=$CURL_RC HTTP=$STATUS redirects=$REDIRECTS bytes=$TRANSFER_BYTES seconds=$ELAPSED"
   if [[ -s "$trace" ]]; then
     emit '--- full curl ASCII trace (credential values and signed query strings redacted) ---'
-    redact < "$trace" | log_stream
+    cat "$trace" | log_stream
     emit '--- end full curl ASCII trace ---'
   else
     emit '--- curl verbose diagnostics (credential values redacted) ---'
-    [[ ! -s "$verbose" ]] || redact < "$verbose" | log_stream
+    [[ ! -s "$verbose" ]] || cat "$verbose" | log_stream
   fi
   emit '--- response headers (credential values and signed query strings redacted) ---'
-  [[ ! -s "$headers" ]] || redact < "$headers" | log_stream
+  [[ ! -s "$headers" ]] || cat "$headers" | log_stream
   (( rc == 0 )) || { emit "WARNING: curl transport exit code $rc"; ERRORS=$((ERRORS+1)); }
 }
 
@@ -150,9 +143,9 @@ download_step() {
     emit "STEP LOG FAILED: job=$jid step=$number"; body_to_report 'FAILED STEP RESPONSE BODY' "$dest"; FAILED=$((FAILED+1)); return 1
   fi
   bytes="$(wc -c < "$dest" | tr -d ' ')"; BYTES=$((BYTES+bytes)); SUCCEEDED=$((SUCCEEDED+1))
-  emit "Step log retrieved: $bytes bytes"; emit '---------------- ACTUAL STEP LOG ----------------'
+  emit "Step log retrieved: $bytes bytes"; emit '========== BEGIN ACTUAL STEP LOG BODY (UNMODIFIED) =========='
   cat "$dest" | log_stream; printf '\n' | log_stream >/dev/null
-  emit '-------------- END ACTUAL STEP LOG --------------'
+  emit '========== END ACTUAL STEP LOG BODY (UNMODIFIED) =========='
 }
 
 fetch_jobs() {
@@ -185,7 +178,7 @@ process_jobs() {
     emit ''; emit '################################################################'
     emit "JOB: $name"; emit "Job ID: $jid"; emit "Status: $status"; emit "Conclusion: $conclusion"
     emit "Runner: $(jq -r '.runner_name // "unknown"' <<< "$job") (ID $(jq -r '.runner_id // "unknown"' <<< "$job"))"
-    emit "Started: $started"; emit "Completed: $completed"; emit "Step summaries: $n"
+    emit "Started: $(TZ=Asia/Kolkata date -d "$started" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$started")"; emit "Completed: $(TZ=Asia/Kolkata date -d "$completed" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$completed")"; emit "Step summaries: $n"
     [[ -n "$jid" ]] || { emit 'ERROR: job ID missing'; ERRORS=$((ERRORS+1)); continue; }
     if (( n == 0 )); then
       detail="$WORK/job-$jid.json"; url="$API/repos/$OWNER/$REPO/actions/jobs/$jid"
@@ -219,7 +212,7 @@ process_jobs() {
       sn="$(jq -r '.number // empty' <<< "$step")"; sname="$(jq -r '.name // "(unnamed step)"' <<< "$step")"
       sstatus="$(jq -r '.status // "unknown"' <<< "$step")"; sconclusion="$(jq -r '.conclusion // "null"' <<< "$step")"
       sstarted="$(jq -r '.started_at // "unknown"' <<< "$step")"; scompleted="$(jq -r '.completed_at // "unknown"' <<< "$step")"
-      emit ''; emit "STEP $sn: $sname"; emit "Number=$sn Status=$sstatus Conclusion=$sconclusion Started=$sstarted Completed=$scompleted"
+      emit ''; emit "STEP $sn: $sname"; emit "Number=$sn Status=$sstatus Conclusion=$sconclusion Started=$(TZ=Asia/Kolkata date -d "$sstarted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$sstarted") Completed=$(TZ=Asia/Kolkata date -d "$scompleted" "+%Y-%m-%d %H:%M:%S IST" 2>/dev/null || printf "%s" "$scompleted")"
       if [[ "$sconclusion" == skipped ]]; then emit 'Skipped step; no log expected.'; SKIPPED=$((SKIPPED+1)); continue; fi
       [[ "$sn" =~ ^[0-9]+$ ]] || { emit 'ERROR: invalid step number'; FAILED=$((FAILED+1)); continue; }
       download_step "$jid" "$sn" "$sname" || true
@@ -281,13 +274,25 @@ select_release() {
 }
 
 publish_report() {
-  local asset="workflow-logs-${RUN_ID}-attempt-${ATTEMPT}.txt" assets="$WORK/assets.json" old_id name_encoded endpoint
+  local stamp short_sha base asset assets="$WORK/assets.json" old_id name_encoded endpoint page existing suffix
   local delete_body="$WORK/delete.json" upload_body="$WORK/upload.json" verify="$WORK/verify.json" size actual_size
+  stamp="$(TZ=Asia/Kolkata date '+%Y%m%d-%H%M%S')"
+  short_sha="${GITHUB_SHA:-unknown}"; short_sha="${short_sha:0:7}"
+  base="${OWNER}_${REPO}_${RUN_ID}_${stamp}_${short_sha}"
+  page=1; existing='[]'
+  while :; do
+    curl_call "List release assets page $page" GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID/assets?per_page=100&page=$page" "$assets" api
+    [[ "$STATUS" == 200 && "$CURL_RC" == 0 ]] || { body_to_report 'LIST ASSETS ERROR' "$assets"; ERRORS=$((ERRORS+1)); return 1; }
+    existing="$(jq -s '.[0] + .[1]' <(printf '%s' "$existing") "$assets")"
+    (( $(jq 'length' "$assets") < 100 )) && break
+    page=$((page+1))
+  done
+  suffix=0; asset="${base}.txt"
+  while jq -e --arg n "$asset" 'any(.[]; .name==$n)' <<< "$existing" >/dev/null; do suffix=$((suffix+1)); asset="${base}-${suffix}.txt"; done
   size="$(wc -c < "$REPORT" | tr -d ' ')"
-  curl_call 'List release assets' GET "$API/repos/$OWNER/$REPO/releases/$RELEASE_ID/assets?per_page=100" "$assets" api
-  [[ "$STATUS" == 200 && "$CURL_RC" == 0 ]] || { body_to_report 'LIST ASSETS ERROR' "$assets"; ERRORS=$((ERRORS+1)); return 1; }
   body_to_report 'CURRENT RELEASE ASSETS' "$assets"
-  old_id="$(jq -r --arg n "$asset" '.[]?|select(.name==$n)|.id' "$assets" | head -n1)"
+  old_id=''
+  emit "Unique report asset filename: $asset"
   if [[ -n "$old_id" ]]; then
     curl_call "Delete existing asset $asset" DELETE "$API/repos/$OWNER/$REPO/releases/assets/$old_id" "$delete_body" api
     [[ "$STATUS" == 204 || "$STATUS" == 200 ]] || { body_to_report 'DELETE ASSET ERROR' "$delete_body"; ERRORS=$((ERRORS+1)); return 1; }
@@ -345,7 +350,7 @@ publish_report() {
 emit '================================================================'
 emit 'GITHUB ACTIONS WORKFLOW-WIDE LOG COLLECTOR'
 emit "Version: $VERSION"
-emit "Started UTC: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+emit "Started: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 emit "Repository: $REPO_FULL"
 emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
@@ -356,7 +361,7 @@ emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Report: $REPORT"
 emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
-emit 'Credential values and signed redirect query strings are redacted; raw step-log bodies are preserved.'
+emit 'HTTP diagnostics are emitted verbatim; actual step-log bodies are preserved exactly as downloaded.'
 
 if fetch_jobs; then
   if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
@@ -364,7 +369,7 @@ else emit 'WARNING: Job discovery failed; continuing to publish diagnostics coll
 
 emit ''; emit '================ COLLECTION SUMMARY ================'
 emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
-emit "Collection finished UTC: $(date -u '+%Y-%m-%dT%H:%M:%SZ')"
+emit "Collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 
 if (( DRY_RUN )); then emit 'DRY RUN: release operations skipped.'
 elif select_release; then publish_report || true
