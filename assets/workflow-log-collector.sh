@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.3.1
+# Workflow-wide GitHub Actions step-log collector. Version 0.3.2
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.3.1
+VERSION=0.3.2
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -52,17 +52,29 @@ REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
 ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0; SELF_ID_ERROR=0; COLLECTOR_JOB_ID=""
-# Collector diagnostics go to the Actions console only. Only downloaded logs
-# from preceding jobs are appended directly to the verbose and essential reports.
-log_stream() { cat; }
-emit() { printf '%s\n' "$*"; }
+# Verbose captures the complete collector console stream and HTTP diagnostics.
+# Essential receives only run/job/step metadata, unmodified downloaded logs,
+# and the final collection summary.
+log_stream() { tee -a "$VERBOSE_REPORT"; }
+emit() { printf '%s\n' "$*" | tee -a "$VERBOSE_REPORT"; }
 essential() { printf '%s\n' "$*" >> "$ESSENTIAL_REPORT"; }
 body_to_report() {
   local title="$1" file="$2"; emit "----- $title -----"
   if [[ -s "$file" ]]; then cat "$file" | log_stream; printf '\n' | log_stream >/dev/null; else emit '[empty body]'; fi
   emit "----- END $title -----"
 }
-# HTTP diagnostics are emitted verbatim. Downloaded step-log bodies are never transformed.
+# Seed the essential report with identifying metadata. Step bodies are appended
+# byte-for-byte later; only surrounding labels and metadata are added.
+{
+  printf 'WORKFLOW LOG COLLECTION\n'
+  printf 'Repository: %s\n' "$REPO_FULL"
+  printf 'Workflow/run name: %s\n' "${GITHUB_WORKFLOW:-unknown}"
+  printf 'Run ID: %s\nAttempt: %s\n' "$RUN_ID" "$ATTEMPT"
+  printf 'Commit: %s\nRef: %s\nEvent: %s\n' "${GITHUB_SHA:-unknown}" "${GITHUB_REF:-unknown}" "${GITHUB_EVENT_NAME:-unknown}"
+  printf 'Started: %s\n\n' "$(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
+} >> "$ESSENTIAL_REPORT"
+
+# HTTP diagnostics are emitted verbatim to verbose only. Downloaded step-log bodies are never transformed.
 
 # curl_call LABEL METHOD URL BODY_FILE AUTH(api|upload|none) [REQUEST_FILE] [CONTENT_TYPE] [FOLLOW(0|1)]
 # Globals: STATUS CURL_RC HEADERS BODY VERBOSE REDIRECTS TRANSFER_BYTES ELAPSED.
@@ -396,7 +408,7 @@ emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
 emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
-emit 'Collector HTTP diagnostics stay in the Actions console and are not written to either report. Actual logs from every other job in this run are preserved as downloaded.'
+emit 'Verbose report includes collector diagnostics, HTTP traces, response headers/bodies, and unmodified downloaded job logs. Essential report contains run/job/step metadata, unmodified downloaded logs, and collection summary.'
 
 if fetch_jobs; then
   if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
