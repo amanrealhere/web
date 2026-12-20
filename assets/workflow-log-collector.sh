@@ -52,10 +52,9 @@ REPORT="$VERBOSE_REPORT"
 mkdir -p "$(dirname "$REPORT")"; : > "$VERBOSE_REPORT"; : > "$ESSENTIAL_REPORT"
 JOBS_ARRAY="$WORK/jobs-array.json"; JOBS_JSON="$WORK/jobs.json"; printf '[]\n' > "$JOBS_ARRAY"
 ERRORS=0; JOBS=0; ATTEMPTS=0; SUCCEEDED=0; FAILED=0; SKIPPED=0; BYTES=0; FALLBACKS=0
-REPORT_APPEND=1
-log_stream() { if [[ "$REPORT_APPEND" == 1 ]]; then cat >> "$VERBOSE_REPORT"; else cat; fi; }
+log_stream() { tee -a "$VERBOSE_REPORT"; }
 emit() { printf '%s\n' "$*" | log_stream; }
-essential() { printf '%s\n' "$*" >> "$ESSENTIAL_REPORT"; }
+essential() { printf '%s\n' "$*" | tee -a "$ESSENTIAL_REPORT"; }
 body_to_report() {
   local title="$1" file="$2"; emit "----- $title -----"
   if [[ -s "$file" ]]; then cat "$file" | log_stream; printf '\n' | log_stream >/dev/null; else emit '[empty body]'; fi
