@@ -539,7 +539,7 @@ emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
 emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
 emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
-emit "Collector job identity: discovered automatically from the active workflow-run jobs"
+emit "Collector job identity: ${COLLECTOR_JOB_NAME:-automatic active-job detection (or unique runner match)}"
 emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
@@ -560,7 +560,7 @@ emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 } >> "$ESSENTIAL_REPORT"
 
 if (( SELF_ID_ERROR )); then
-  emit 'FATAL: refusing to publish reports because the collector job could not be identified and safely excluded.'
+  emit 'FATAL: refusing to publish reports because the collector job could not be identified safely.'
 elif select_release; then publish_report || true
 else emit 'ERROR: release selection failed; report remains available locally.'; fi
 
