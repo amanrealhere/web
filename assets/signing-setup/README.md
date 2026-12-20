@@ -2,7 +2,7 @@
 
 A reusable Bash utility for aligning, signing, and verifying Android APK files.
 
-The signing script and PKCS12 keystore are hosted on Cloudflare Pages.
+The signing script is hosted on Cloudflare Pages. The PKCS12 keystore is downloaded directly from the GitHub repository using its raw file URL.
 
 ## Configuration
 
@@ -12,7 +12,8 @@ The signing script and PKCS12 keystore are hosted on Cloudflare Pages.
 | Keystore type | PKCS12 |
 | Alias | `apk-signer` |
 | Password | `KKKKKK` |
-| Cloudflare project | `amanrealhere-signing` |
+| Script hosting | Cloudflare Pages (`amanrealhere-signing`) |
+| Keystore hosting | GitHub raw (`amanrealhere/web`, `main`) |
 
 ## Requirements
 
@@ -62,7 +63,7 @@ Signed APKs are created beside their corresponding input files.
 
 ## What the script does
 
-1. Downloads the keystore from Cloudflare Pages.
+1. Downloads the keystore from the GitHub raw URL.
 2. Checks its SHA256 fingerprint.
 3. Locates `zipalign` and `apksigner`.
 4. Aligns each supplied APK.
@@ -113,5 +114,5 @@ The original APK is preserved.
 ## Hosted files
 
 - Script: https://amanrealhere-signing.pages.dev/sign-apk.sh
-- Keystore: https://amanrealhere-signing.pages.dev/amanrealhere-release-signing.keystore
+- Keystore: https://raw.githubusercontent.com/amanrealhere/web/main/assets/signing-setup/amanrealhere-release-signing.keystore
 - README: https://amanrealhere-signing.pages.dev/README.md
