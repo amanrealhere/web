@@ -490,7 +490,7 @@ if fetch_jobs; then
 else emit 'WARNING: Job discovery failed; continuing to publish diagnostics collected so far.'; fi
 
 emit ''; emit '================ COLLECTION SUMMARY ================'
-emit "Jobs discovered: $JOBS"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
+emit "Jobs discovered: $JOBS"; emit "Job numbering: 1 through $JOBS (start-time order)"; emit "Step log attempts: $ATTEMPTS"; emit "Step logs retrieved: $SUCCEEDED"; emit "Step log failures: $FAILED"; emit "Steps excluded (not completed/skipped): $SKIPPED"; emit "Whole-job fallbacks: $FALLBACKS"; emit "Step-log bytes: $BYTES"; emit "Other errors: $ERRORS"
 emit "Log collection finished: $(TZ=Asia/Kolkata date '+%Y-%m-%d %H:%M:%S IST')"
 {
   printf '\nCOLLECTION SUMMARY\n'
