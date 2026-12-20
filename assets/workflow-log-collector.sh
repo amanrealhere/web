@@ -244,8 +244,23 @@ select_release() {
     release_lookup "$RUN_ID"
     if [[ "$LOOKUP_STATUS" == 200 ]] && jq -e '.id and .upload_url' "$LOOKUP_BODY" >/dev/null; then
       cp "$LOOKUP_BODY" "$WORK/selected-release.json"; id="$(jq -r '.id' "$LOOKUP_BODY")"; body_to_report 'RUN-ID RELEASE RESPONSE' "$LOOKUP_BODY"
-      jq -n '{make_latest:"true"}' > "$body"
-      curl_call 'Set run-ID release as latest' PATCH "$API/repos/$OWNER/$REPO/releases/$id" "$response" api "$body" application/json
+      if (( FALLBACK_USED )); then
+        release_notes="$(jq -r '.body // ""' "$LOOKUP_BODY")"
+        if [[ "$release_notes" != *"$FALLBACK_NOTICE"* ]]; then
+          release_notes="$release_notes
+
+### Release tag fallback
+
+$FALLBACK_NOTICE
+
+Requested tag: $TAG
+Fallback release tag: $RUN_ID"
+        fi
+        jq -n --arg body "$release_notes" '{body:$body,make_latest:true}' > "$body"
+      else
+        jq -n '{make_latest:true}' > "$body"
+      fi
+      curl_call 'Update run-ID release metadata' PATCH "$API/repos/$OWNER/$REPO/releases/$id" "$response" api "$body" application/json
       if [[ "$STATUS" == 200 ]]; then cp "$response" "$WORK/selected-release.json"; body_to_report 'SET LATEST RELEASE RESPONSE' "$response"; else body_to_report 'SET LATEST RELEASE ERROR' "$response"; ERRORS=$((ERRORS+1)); fi
     elif [[ "$LOOKUP_STATUS" == 404 && "$LOOKUP_RC" == 0 ]]; then
       body_to_report 'RUN-ID RELEASE NOT FOUND' "$LOOKUP_BODY"
@@ -265,9 +280,16 @@ Fallback release tag: $RUN_ID"; fi
       elif [[ "$STATUS" == 403 || "$STATUS" == 404 ]]; then
         body_to_report 'CREATE RELEASE AT WORKFLOW COMMIT FAILED; RETRYING DEFAULT BRANCH' "$response"
         emit 'Retrying release creation without target_commitish so GitHub uses the repository default branch.'
-        jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" \
-          --arg body "Workflow-wide diagnostic logs. Repository: $REPO_FULL; run: $RUN_ID; attempt: $ATTEMPT; workflow: ${GITHUB_WORKFLOW:-unknown}; commit: ${GITHUB_SHA:-unknown}. Release tag target defaults to the repository default branch." \
-          '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:"true"}' > "$body"
+        release_notes="Workflow-wide diagnostic logs. Repository: $REPO_FULL; run: $RUN_ID; attempt: $ATTEMPT; workflow: ${GITHUB_WORKFLOW:-unknown}; commit: ${GITHUB_SHA:-unknown}. Release tag target defaults to the repository default branch."
+        if (( FALLBACK_USED )); then release_notes="$release_notes
+
+### Release tag fallback
+
+$FALLBACK_NOTICE
+
+Requested tag: $TAG
+Fallback release tag: $RUN_ID"; fi
+        jq -n --arg tag "$RUN_ID" --arg name "Workflow logs — run $RUN_ID (attempt $ATTEMPT)" --arg body "$release_notes" '{tag_name:$tag,name:$name,body:$body,draft:false,prerelease:false,make_latest:true}' > "$body"
         curl_call "Create fallback release $RUN_ID on default branch" POST "$API/repos/$OWNER/$REPO/releases" "$response" api "$body" application/json
         if [[ "$STATUS" == 201 ]] && jq -e '.id and .upload_url' "$response" >/dev/null; then
           cp "$response" "$WORK/selected-release.json"; body_to_report 'CREATE RELEASE DEFAULT-BRANCH FALLBACK RESPONSE' "$response"
