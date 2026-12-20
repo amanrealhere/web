@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Workflow-wide GitHub Actions step-log collector. Version 0.3.0
+# Workflow-wide GitHub Actions step-log collector. Version 0.3.1
 # Dependencies: bash, curl, jq, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$'\n\t'
 
-VERSION=0.3.0
+VERSION=0.3.1
 API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
@@ -36,8 +36,11 @@ REPO_FULL="${GITHUB_REPOSITORY:-}"
 RUN_ID="${GITHUB_RUN_ID:-}"
 ATTEMPT="${GITHUB_RUN_ATTEMPT:-1}"
 TOKEN="${GH_TOKEN:-${GITHUB_TOKEN:-}}"
-[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" && -n "${GITHUB_JOB:-}" ]] || {
-  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, GITHUB_JOB, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
+[[ -n "$REPO_FULL" && -n "$RUN_ID" && -n "$TOKEN" && -n "${COLLECTOR_JOB_CHECK_RUN_ID:-}" ]] || {
+  echo 'ERROR: GITHUB_REPOSITORY, GITHUB_RUN_ID, COLLECTOR_JOB_CHECK_RUN_ID, and GH_TOKEN/GITHUB_TOKEN are required.' >&2; exit 2;
+}
+[[ "$COLLECTOR_JOB_CHECK_RUN_ID" =~ ^[0-9]+$ ]] || {
+  echo "ERROR: COLLECTOR_JOB_CHECK_RUN_ID must be a numeric GitHub job/check-run ID." >&2; exit 2;
 }
 command -v curl >/dev/null || { echo 'ERROR: curl is required' >&2; exit 2; }
 command -v jq >/dev/null || { echo 'ERROR: jq is required' >&2; exit 2; }
@@ -176,14 +179,21 @@ fetch_jobs() {
     (( count < 100 )) && break
     page=$((page+1))
   done
-  # GitHub's Jobs API exposes a numeric run-specific job ID, while GITHUB_JOB
-  # is the workflow job ID string. Set the collector job's API-visible name
-  # equal to its workflow job ID, then compare the exact strings (no guessing).
+  # job.check_run_id is the current job's numeric ID. GitHub's workflow-jobs
+  # API returns that same identifier as each job object's numeric .id field.
+  # Require exactly one match: never risk collecting this collector job.
   jq -n --slurpfile jobs "$JOBS_ARRAY" '{jobs:$jobs[0]}' > "$JOBS_JSON"
-  jq --arg current "$GITHUB_JOB" '.jobs |= map(select(.name != $current))' \
+  local self_matches
+  self_matches="$(jq --arg id "$COLLECTOR_JOB_CHECK_RUN_ID" '[.jobs[] | select((.id|tostring)==$id)] | length' "$JOBS_JSON")"
+  if [[ "$self_matches" != 1 ]]; then
+    emit "ERROR: expected exactly one current-job match for ID $COLLECTOR_JOB_CHECK_RUN_ID; found $self_matches. Refusing to collect or publish an incomplete job set."
+    ERRORS=$((ERRORS+1))
+    return 1
+  fi
+  jq --arg id "$COLLECTOR_JOB_CHECK_RUN_ID" '.jobs |= map(select((.id|tostring)!=$id))' \
     "$JOBS_JSON" > "$WORK/jobs-filtered.json"
   mv "$WORK/jobs-filtered.json" "$JOBS_JSON"
-  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Jobs eligible for collection (collector job excluded by exact GITHUB_JOB match): $JOBS"
+  JOBS="$(jq '.jobs|length' "$JOBS_JSON")"; emit "Other jobs in this run eligible for collection: $JOBS"
 }
 
 process_jobs() {
@@ -380,12 +390,12 @@ emit "Workflow: ${GITHUB_WORKFLOW:-unknown}"
 emit "Run ID: $RUN_ID | Attempt: $ATTEMPT"
 emit "Commit: ${GITHUB_SHA:-unknown} | Ref: ${GITHUB_REF:-unknown} | Event: ${GITHUB_EVENT_NAME:-unknown}"
 emit "Runner: ${RUNNER_NAME:-unknown} | OS: ${RUNNER_OS:-unknown} | Arch: ${RUNNER_ARCH:-unknown}"
-emit "GITHUB_JOB: ${GITHUB_JOB:-unknown}"
+emit "Collector job/check-run ID: $COLLECTOR_JOB_CHECK_RUN_ID"
 emit "Requested release tag: ${TAG:-<none; run ID fallback>}"
 emit "API: $API | Version: $API_VERSION"
 emit "Verbose report: $VERBOSE_REPORT"; emit "Essential report: $ESSENTIAL_REPORT"
 emit 'curl verbosity: full --trace-ascii for API GETs; --verbose for log payload transfers and mutations; headers and transfer metadata captured.'
-emit 'Collector HTTP diagnostics stay in the Actions console and are not written to either report. Actual preceding-job log bodies are preserved as downloaded.'
+emit 'Collector HTTP diagnostics stay in the Actions console and are not written to either report. Actual logs from every other job in this run are preserved as downloaded.'
 
 if fetch_jobs; then
   if ! process_jobs; then emit 'ERROR: Unexpected job-processing failure; continuing to publish partial report.'; ERRORS=$((ERRORS+1)); fi
