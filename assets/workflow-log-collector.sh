@@ -3,7 +3,7 @@
 # Dependencies: bash, curl, jq, grep, sed, awk, coreutils.
 set -Eeuo pipefail
 IFS=$' \t\n'
-API_VERSION="\${GITHUB_API_VERSION:-2026-03-10}"
+API_VERSION="${GITHUB_API_VERSION:-2026-03-10}"
 API="${GITHUB_API_URL:-https://api.github.com}"
 RETRIES="${LOG_COLLECTOR_CURL_RETRIES:-3}"
 RETRY_DELAY="${LOG_COLLECTOR_CURL_RETRY_DELAY:-2}"
