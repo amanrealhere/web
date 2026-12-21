@@ -24,17 +24,24 @@ show_help() {
 APK Signing Utility
 
 Usage:
-  bash sign-apk.sh -FILE.apk [-FILE2.apk ...]
-  bash sign-apk.sh --apk FILE.apk [--apk FILE2.apk ...]
+  bash sign-apk.sh [-p] -FILE.apk [-FILE2.apk ...]
+  bash sign-apk.sh [-p] --apk FILE.apk [--apk FILE2.apk ...]
   bash sign-apk.sh --help
 
 Arguments:
   -FILE.apk     APK file to sign. Repeat for multiple APKs.
+  -p            Preserve the input APK and write a separate *-signed.apk file.
   --apk FILE    Legacy-compatible form. Can be repeated.
   --help, -h    Show this help message.
 
-Preferred examples:
+Default output replaces the input APK at the exact same path.
+With -p, the output is always named by appending -signed before .apk.
+
+Preferred examples (replace the input APK):
   bash sign-apk.sh -app-release-unsigned.apk
+
+Preserve the input and create a separate signed file:
+  bash sign-apk.sh -p -app-release-unsigned.apk
 
   bash sign-apk.sh \
     -app1-unsigned.apk \
@@ -51,9 +58,8 @@ For paths containing spaces, quote the complete single-dash argument:
   bash sign-apk.sh -"app release unsigned.apk"
 
 Output:
-  app-release-unsigned.apk -> app-release-unsigned-signed.apk
-
-The original APK is preserved.
+  Default: app-release-unsigned.apk is replaced by the signed APK.
+  With -p: app-release-unsigned.apk -> app-release-unsigned-signed.apk
 
 Verbose output:
   curl, sha256sum, zipalign, and apksigner diagnostics are displayed
@@ -67,9 +73,14 @@ EOF
 # ============================================================
 
 APK_FILES=()
+PRESERVE_INPUT=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        -p)
+            PRESERVE_INPUT=true
+            shift
+            ;;
         --apk)
             if [[ $# -lt 2 || -z "${2:-}" ]]; then
                 echo "ERROR: --apk requires a file path."
@@ -239,10 +250,14 @@ for APK in "${APK_FILES[@]}"; do
     APK_DIR="$(dirname "$APK")"
     APK_NAME="$(basename "$APK")"
 
-    OUTPUT_NAME="${APK_NAME%.apk}-signed.apk"
+    if [[ "$PRESERVE_INPUT" == true ]]; then
+        OUTPUT="$APK_DIR/${APK_NAME%.apk}-signed.apk"
+    else
+        OUTPUT="$APK"
+    fi
 
-    OUTPUT="$APK_DIR/$OUTPUT_NAME"
     ALIGNED="$WORK_DIR/aligned-$INDEX.apk"
+    SIGNED_TEMP="$WORK_DIR/signed-$INDEX.apk"
 
     echo
     echo ">>> zipalign: aligning APK"
@@ -255,38 +270,44 @@ for APK in "${APK_FILES[@]}"; do
 
     echo
     echo ">>> apksigner: signing APK"
-    rm -f "$OUTPUT"
-
-    # --verbose prints apksigner's signing diagnostics directly.
+    # Sign to a temporary file first so the input is not replaced unless
+    # signing, signature verification, and alignment checks all succeed.
     if ! "$APKSIGNER" sign --verbose \
         --ks "$KEYSTORE" \
         --ks-type "$KEYSTORE_TYPE" \
         --ks-key-alias "$KEY_ALIAS" \
         --ks-pass "pass:$KEYSTORE_PASSWORD" \
         --key-pass "pass:$KEYSTORE_PASSWORD" \
-        --out "$OUTPUT" \
+        --out "$SIGNED_TEMP" \
         "$ALIGNED"; then
 
         echo "ERROR: APK signing failed."
-        rm -f "$OUTPUT"
+        rm -f "$SIGNED_TEMP"
         FAIL_COUNT=$((FAIL_COUNT + 1))
         continue
     fi
 
     echo
     echo ">>> apksigner: verifying signature"
-    if ! "$APKSIGNER" verify --verbose "$OUTPUT"; then
+    if ! "$APKSIGNER" verify --verbose "$SIGNED_TEMP"; then
         echo "ERROR: Signature verification failed."
-        rm -f "$OUTPUT"
+        rm -f "$SIGNED_TEMP"
         FAIL_COUNT=$((FAIL_COUNT + 1))
         continue
     fi
 
     echo
     echo ">>> zipalign: checking APK alignment"
-    if ! "$ZIPALIGN" -c -v 4 "$OUTPUT"; then
+    if ! "$ZIPALIGN" -c -v 4 "$SIGNED_TEMP"; then
         echo "ERROR: Alignment verification failed."
-        rm -f "$OUTPUT"
+        rm -f "$SIGNED_TEMP"
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        continue
+    fi
+
+    if ! mv -f "$SIGNED_TEMP" "$OUTPUT"; then
+        echo "ERROR: Could not write signed APK to: $OUTPUT"
+        rm -f "$SIGNED_TEMP"
         FAIL_COUNT=$((FAIL_COUNT + 1))
         continue
     fi
