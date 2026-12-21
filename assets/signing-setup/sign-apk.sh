@@ -24,18 +24,31 @@ show_help() {
 APK Signing Utility
 
 Usage:
+  bash sign-apk.sh -FILE.apk [-FILE2.apk ...]
   bash sign-apk.sh --apk FILE.apk [--apk FILE2.apk ...]
+  bash sign-apk.sh --help
 
-Options:
-  --apk FILE    APK file to sign. Can be repeated.
-  --help        Show this help message.
+Arguments:
+  -FILE.apk     APK file to sign. Repeat for multiple APKs.
+  --apk FILE    Legacy-compatible form. Can be repeated.
+  --help, -h    Show this help message.
 
-Examples:
+Preferred examples:
+  bash sign-apk.sh -app-release-unsigned.apk
+
+  bash sign-apk.sh \
+    -app1-unsigned.apk \
+    -app2-unsigned.apk
+
+Legacy examples:
   bash sign-apk.sh --apk app-release-unsigned.apk
 
   bash sign-apk.sh \
     --apk app1-unsigned.apk \
     --apk app2-unsigned.apk
+
+For paths containing spaces, quote the complete single-dash argument:
+  bash sign-apk.sh -"app release unsigned.apk"
 
 Output:
   app-release-unsigned.apk -> app-release-signed.apk
@@ -43,8 +56,9 @@ Output:
 The original APK is preserved.
 
 Verbose output:
-  Tool output is displayed directly, including the keystore download,
-  checksum, APK alignment, signing, and signature verification.
+  curl, sha256sum, zipalign, and apksigner diagnostics are displayed
+  directly, including download, checksum, alignment, signing, and
+  signature verification details.
 EOF
 }
 
@@ -68,8 +82,19 @@ while [[ $# -gt 0 ]]; do
             show_help
             exit 0
             ;;
+        -*)
+            # Preferred compact form: -path/to/file.apk
+            APK_PATH="${1:1}"
+            if [[ -z "$APK_PATH" ]]; then
+                echo "ERROR: A single-dash argument must include an APK path."
+                exit 1
+            fi
+            APK_FILES+=("$APK_PATH")
+            shift
+            ;;
         *)
-            echo "ERROR: Unknown argument: $1"
+            echo "ERROR: Unexpected argument: $1"
+            echo "Use -FILE.apk or --apk FILE.apk."
             show_help
             exit 1
             ;;
