@@ -51,7 +51,7 @@ For paths containing spaces, quote the complete single-dash argument:
   bash sign-apk.sh -"app release unsigned.apk"
 
 Output:
-  app-release-unsigned.apk -> app-release-signed.apk
+  app-release-unsigned.apk -> app-release-unsigned-signed.apk
 
 The original APK is preserved.
 
@@ -239,11 +239,7 @@ for APK in "${APK_FILES[@]}"; do
     APK_DIR="$(dirname "$APK")"
     APK_NAME="$(basename "$APK")"
 
-    if [[ "$APK_NAME" == *-unsigned.apk ]]; then
-        OUTPUT_NAME="${APK_NAME%-unsigned.apk}-signed.apk"
-    else
-        OUTPUT_NAME="${APK_NAME%.apk}-signed.apk"
-    fi
+    OUTPUT_NAME="${APK_NAME%.apk}-signed.apk"
 
     OUTPUT="$APK_DIR/$OUTPUT_NAME"
     ALIGNED="$WORK_DIR/aligned-$INDEX.apk"
