@@ -1,0 +1,62 @@
+name: Build Render CLI (Android ARM64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Render CLI release tag to build (for example v2.45.0)"
+        required: true
+        default: "v2.45.0"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out Render CLI source
+        uses: actions/checkout@v4
+        with:
+          repository: render-oss/cli
+          ref: ${{ inputs.version }}
+          path: render-cli
+
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: render-cli/go.mod
+          cache-dependency-path: render-cli/go.sum
+
+      - name: Build Android ARM64 binary
+        working-directory: render-cli
+        env:
+          CGO_ENABLED: "0"
+          GOOS: android
+          GOARCH: arm64
+        run: |
+          mkdir -p ../dist
+          go build -trimpath -ldflags="-s -w" -o ../dist/render-android-arm64 .
+          file ../dist/render-android-arm64
+          go version -m ../dist/render-android-arm64
+
+      - name: Create checksum
+        run: |
+          cd dist
+          sha256sum render-android-arm64 > SHA256SUMS
+
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: render-cli-${{ inputs.version }}-android-arm64
+          name: Render CLI ${{ inputs.version }} — Android ARM64
+          body: |
+            Render CLI ${{ inputs.version }} compiled for Android ARM64 (Termux-compatible target).
+
+            Built from https://github.com/render-oss/cli/tree/${{ inputs.version }}
+            Target: GOOS=android, GOARCH=arm64, CGO_ENABLED=0.
+          files: |
+            dist/render-android-arm64
+            dist/SHA256SUMS
+          fail_on_unmatched_files: true
