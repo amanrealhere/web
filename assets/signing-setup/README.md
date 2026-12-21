@@ -1,94 +1,57 @@
-# APK Signing Utility
+# APK Signing Utility & Workflow Log Collector
 
-A reusable Bash utility for aligning, signing, and verifying Android APK files.
+Two reusable Bash utilities hosted by Render:
 
-The signing script is hosted on Cloudflare Pages. The PKCS12 keystore is downloaded directly from the GitHub repository using its raw file URL.
+- **APK Signing Utility** — aligns, signs, and verifies one or more APK files.
+- **Workflow Log Collector** — collects GitHub Actions workflow/job/step logs and publishes verbose and essential reports to a GitHub Release.
 
-## Configuration
+## Hosted downloads
+
+| File | Download |
+|---|---|
+| APK signing script | https://amanrealhere-signing.onrender.com/sign-apk.sh |
+| Workflow log collector | https://amanrealhere-signing.onrender.com/workflow-log-collector.sh |
+| Signing keystore | https://amanrealhere-signing.onrender.com/amanrealhere-release-signing.keystore |
+| This README | https://amanrealhere-signing.onrender.com/README.md |
+
+Download either script with curl:
+
+```bash
+curl -fsSL https://amanrealhere-signing.onrender.com/sign-apk.sh -o sign-apk.sh
+curl -fsSL https://amanrealhere-signing.onrender.com/workflow-log-collector.sh -o workflow-log-collector.sh
+```
+
+## APK Signing Utility
+
+### Configuration
 
 | Setting | Value |
 |---|---|
-| Keystore | `amanrealhere-release-signing.keystore` |
+| Keystore file | `amanrealhere-release-signing.keystore` |
 | Keystore type | PKCS12 |
-| Alias | `apk-signer` |
-| Password | `KKKKKK` |
-| Script hosting | Cloudflare Pages (`amanrealhere-signing`) |
-| Keystore hosting | GitHub raw (`amanrealhere/web`, `main`) |
+| Key alias | `apk-signer` |
+| Keystore URL | Render URL listed above |
+| Integrity check | SHA-256 |
 
-## Requirements
+The script downloads the keystore to a temporary directory, verifies its SHA-256 fingerprint, and removes the temporary copy on exit.
+
+### Requirements
 
 - Bash
-- curl
-- sha256sum
-- Android SDK Build Tools
-  - zipalign
-  - apksigner
+- `curl`, `sha256sum`, `mktemp`
+- Android SDK Build Tools: `zipalign` and `apksigner`
 
-The Android SDK tools must be available in PATH or under
-`ANDROID_HOME/build-tools` or `ANDROID_SDK_ROOT/build-tools`.
+The Android SDK tools must be available in `PATH` or under `ANDROID_HOME/build-tools` or `ANDROID_SDK_ROOT/build-tools`.
 
-## GitHub Actions usage
+### Usage
 
-The preferred compact syntax prefixes each APK path with a single hyphen.
-Each APK is a separate argument, so multiple APKs are supported:
-
-```yaml
-- name: Sign APK
-  run: |
-    curl -fsSL https://amanrealhere-signing.pages.dev/sign-apk.sh | bash -s -- \
-      -app/build/outputs/apk/release/app-release-unsigned.apk \
-      -another-module/build/outputs/apk/release/app-release-unsigned.apk
-```
-
-For a path containing spaces, quote the complete argument:
+Preferred compact syntax: prefix each APK path with one hyphen. Each APK is a separate argument:
 
 ```bash
-bash sign-apk.sh -"app release unsigned.apk"
+bash sign-apk.sh -app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
-The previous `--apk FILE` syntax remains supported for compatibility:
-
-```bash
-bash sign-apk.sh --apk app-release-unsigned.apk --apk another-app.apk
-```
-
-## Output filenames
-
-The original APK files are preserved.
-
-| Input | Output |
-|---|---|
-| `app-release-unsigned.apk` | `app-release-signed.apk` |
-| `app-debug.apk` | `app-debug-signed.apk` |
-
-Signed APKs are created beside their corresponding input files.
-
-## What the script does
-
-1. Downloads the keystore from the GitHub raw URL.
-2. Checks its SHA256 fingerprint.
-3. Locates `zipalign` and `apksigner`.
-4. Aligns each supplied APK.
-5. Signs each APK using the configured PKCS12 keystore.
-6. Verifies the APK signature.
-7. Checks APK alignment.
-8. Removes its temporary keystore download.
-
-## Run locally
-
-```bash
-bash sign-apk.sh --apk app-release-unsigned.apk
-```
-
-## Run locally
-
-Preferred single APK:
-
-```bash
-bash sign-apk.sh -app-release-unsigned.apk
-```
-
-Preferred multiple APKs:
+Multiple APKs:
 
 ```bash
 bash sign-apk.sh \
@@ -96,63 +59,106 @@ bash sign-apk.sh \
   -app2-unsigned.apk
 ```
 
-Legacy syntax remains available:
+For paths containing spaces, quote the complete argument:
 
 ```bash
-bash sign-apk.sh --apk app-release-unsigned.apk
+bash sign-apk.sh -"app release unsigned.apk"
 ```
 
-## Help
+The legacy `--apk FILE` syntax is also supported:
+
+```bash
+bash sign-apk.sh --apk app-release-unsigned.apk --apk another-app.apk
+```
+
+### GitHub Actions example
+
+```yaml
+- name: Sign APK
+  run: |
+    curl -fsSL https://amanrealhere-signing.onrender.com/sign-apk.sh | bash -s -- \
+      -app/build/outputs/apk/release/app-release-unsigned.apk \
+      -another-module/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+### Output
+
+The original APKs are preserved. Signed files are created beside their inputs:
+
+| Input | Output |
+|---|---|
+| `app-release-unsigned.apk` | `app-release-signed.apk` |
+| `app-debug.apk` | `app-debug-signed.apk` |
+
+The script aligns each APK, signs it, verifies its signature, checks alignment, and reports a success/failure summary.
+
+Help:
 
 ```bash
 bash sign-apk.sh --help
 ```
 
-### Help menu output
+## Workflow Log Collector
 
-```text
-APK Signing Utility
+### Requirements
 
-Usage:
-  bash sign-apk.sh -FILE.apk [-FILE2.apk ...]
-  bash sign-apk.sh --apk FILE.apk [--apk FILE2.apk ...]
-  bash sign-apk.sh --help
+- Bash
+- `curl`, `jq`, `grep`, `sed`, `awk`, and standard core utilities
+- GitHub Actions environment variables `GITHUB_REPOSITORY` and `GITHUB_RUN_ID`
+- `GH_TOKEN` or `GITHUB_TOKEN` with **Actions: read** and **Contents: write** permissions
 
-Arguments:
-  -FILE.apk     APK file to sign. Repeat for multiple APKs.
-  --apk FILE    Legacy-compatible form. Can be repeated.
-  --help, -h    Show this help message.
+### Usage
 
-Preferred examples:
-  bash sign-apk.sh -app-release-unsigned.apk
+Collect logs and publish reports to the release tagged with the workflow run ID:
 
-  bash sign-apk.sh \
-    -app1-unsigned.apk \
-    -app2-unsigned.apk
-
-Legacy examples:
-  bash sign-apk.sh --apk app-release-unsigned.apk
-
-  bash sign-apk.sh \
-    --apk app1-unsigned.apk \
-    --apk app2-unsigned.apk
-
-For paths containing spaces, quote the complete single-dash argument:
-  bash sign-apk.sh -"app release unsigned.apk"
-
-Output:
-  app-release-unsigned.apk -> app-release-signed.apk
-
-The original APK is preserved.
-
-Verbose output:
-  curl, sha256sum, zipalign, and apksigner diagnostics are displayed
-  directly, including download, checksum, alignment, signing, and
-  signature verification details.
+```bash
+bash workflow-log-collector.sh
 ```
 
-## Hosted files
+Publish to a specified existing release tag (if it does not exist, the collector falls back to the run-ID tag and records that fallback in the release notes):
 
-- Script: https://amanrealhere-signing.pages.dev/sign-apk.sh
-- Keystore: https://raw.githubusercontent.com/amanrealhere/web/main/assets/signing-setup/amanrealhere-release-signing.keystore
-- README: https://amanrealhere-signing.pages.dev/README.md
+```bash
+bash workflow-log-collector.sh --tag app-v1.2.0
+```
+
+The shorthand form is also supported:
+
+```bash
+bash workflow-log-collector.sh -app-v1.2.0
+```
+
+Optionally write the verbose report to a chosen local file:
+
+```bash
+bash workflow-log-collector.sh --output ./workflow-logs.log
+```
+
+Help:
+
+```bash
+bash workflow-log-collector.sh --help
+```
+
+### Reports and behavior
+
+The collector publishes two report assets to the selected GitHub Release:
+
+- **Verbose report:** collector output, HTTP diagnostics, response headers/bodies, and downloaded workflow logs.
+- **Essential report:** run/job/step metadata, downloaded workflow logs, and the collection summary.
+
+All timestamps are displayed in India Standard Time (IST). Every job in the workflow-run attempt is listed and numbered, including the collector job. The collector does not retrieve its own log while it is running; its complete final log is available after the job finishes. Other jobs' completed step logs are collected in step-number order.
+
+Optional environment variables and retry settings are documented in the script's `--help` output.
+
+## Hosting and updates
+
+The files are served from the Render Static Site:
+
+https://amanrealhere-signing.onrender.com
+
+Automatic deployments are disabled. After pushing changes to the repository's `main` branch, manually deploy the latest commit:
+
+```bash
+~/render deploys create srv-dckfgj3ncjis73csn8k0 --clear-cache --wait --confirm
+```
+
