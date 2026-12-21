@@ -45,16 +45,22 @@ The Android SDK tools must be available in `PATH` or under `ANDROID_HOME/build-t
 
 ### Usage
 
-Preferred compact syntax: prefix each APK path with one hyphen. Each APK is a separate argument:
+Preferred compact syntax: prefix each APK path with one hyphen. By default, the signed APK replaces the input at the exact same path and keeps the same filename:
 
 ```bash
 bash sign-apk.sh -app/build/outputs/apk/release/app-release-unsigned.apk
 ```
 
-Multiple APKs:
+To preserve the original APK, add the standalone `-p` flag. This creates a separate file by appending `-signed` immediately before the `.apk` extension:
 
 ```bash
-bash sign-apk.sh \
+bash sign-apk.sh -p -app/build/outputs/apk/release/app-release-unsigned.apk
+```
+
+Multiple APKs (the selected behavior applies to every input):
+
+```bash
+bash sign-apk.sh -p \
   -app1-unsigned.apk \
   -app2-unsigned.apk
 ```
@@ -65,32 +71,37 @@ For paths containing spaces, quote the complete argument:
 bash sign-apk.sh -"app release unsigned.apk"
 ```
 
-The legacy `--apk FILE` syntax is also supported:
+The legacy `--apk FILE` syntax is also supported. It uses the same default replacement behavior. Add `-p` to preserve the originals:
 
 ```bash
 bash sign-apk.sh --apk app-release-unsigned.apk --apk another-app.apk
+bash sign-apk.sh -p --apk app-release-unsigned.apk
 ```
 
 ### GitHub Actions example
+
+Default behavior replaces each input APK after signing and verification:
 
 ```yaml
 - name: Sign APK
   run: |
     curl -fsSL https://amanrealhere-signing.onrender.com/sign-apk.sh | bash -s -- \
-      -app/build/outputs/apk/release/app-release-unsigned.apk \
-      -another-module/build/outputs/apk/release/app-release-unsigned.apk
+      -app/build/outputs/apk/release/app-release-unsigned.apk
 ```
+
+Add `-p` after `--` to preserve the input and create a separate `-signed.apk` file.
 
 ### Output
 
-The original APKs are preserved. Signed files are created beside their inputs:
+By default, each signed APK replaces its input at the exact same path and keeps the exact same filename. Use `-p` to preserve the original and create a separate output by appending `-signed` immediately before the extension:
 
-| Input | Output |
-|---|---|
-| `app-release-unsigned.apk` | `app-release-unsigned-signed.apk` |
-| `app-debug.apk` | `app-debug-signed.apk` |
+| Mode | Input | Result |
+|---|---|---|
+| Default | `app-release-unsigned.apk` | Signed APK replaces `app-release-unsigned.apk` |
+| With `-p` | `app-release-unsigned.apk` | `app-release-unsigned-signed.apk` |
+| With `-p` | `app-debug.apk` | `app-debug-signed.apk` |
 
-The script aligns each APK, signs it, verifies its signature, checks alignment, and reports a success/failure summary.
+The script aligns each APK, signs it to a temporary file, verifies its signature, checks alignment, and only then writes the final output. If signing or verification fails, the original input is left untouched.
 
 Help:
 
