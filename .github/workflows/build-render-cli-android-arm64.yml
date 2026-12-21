@@ -29,13 +29,26 @@ jobs:
           go-version-file: render-cli/go.mod
           cache-dependency-path: render-cli/go.sum
 
-      - name: Build Android ARM64 binary
+      - name: Set up Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r26d
+          add-to-path: false
+
+      - name: Build Android ARM64 binary with native Android DNS
         working-directory: render-cli
         env:
-          CGO_ENABLED: "0"
+          CGO_ENABLED: "1"
           GOOS: android
           GOARCH: arm64
+          ANDROID_API: "21"
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
         run: |
+          TOOLCHAIN_BIN="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          export CC="$TOOLCHAIN_BIN/aarch64-linux-android${ANDROID_API}-clang"
+          test -x "$CC"
+          echo "Using Android NDK compiler: $CC"
           mkdir -p ../dist
           go build -trimpath -ldflags="-s -w" -o ../dist/render-android-arm64 .
           file ../dist/render-android-arm64
@@ -49,13 +62,14 @@ jobs:
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: render-cli-${{ inputs.version }}-android-arm64
-          name: Render CLI ${{ inputs.version }} — Android ARM64
+          tag_name: render-cli-${{ inputs.version }}-android-arm64-cgo
+          name: Render CLI ${{ inputs.version }} — Android ARM64 (CGO)
           body: |
-            Render CLI ${{ inputs.version }} compiled for Android ARM64 (Termux-compatible target).
+            Render CLI ${{ inputs.version }} compiled for Android ARM64 with CGO enabled.
 
             Built from https://github.com/render-oss/cli/tree/${{ inputs.version }}
-            Target: GOOS=android, GOARCH=arm64, CGO_ENABLED=0.
+            Target: GOOS=android, GOARCH=arm64, CGO_ENABLED=1.
+            Uses the Android NDK/Bionic resolver for Android-native DNS resolution.
           files: |
             dist/render-android-arm64
             dist/SHA256SUMS
