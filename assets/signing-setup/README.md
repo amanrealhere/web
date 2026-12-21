@@ -80,39 +80,6 @@ Signed APKs are created beside their corresponding input files.
 bash sign-apk.sh --apk app-release-unsigned.apk
 ```
 
-## Help
-
-Run the following command to display the built-in help menu:
-
-```bash
-bash sign-apk.sh --help
-```
-
-### Help menu output
-
-```text
-APK Signing Utility
-
-Usage:
-  bash sign-apk.sh --apk FILE.apk [--apk FILE2.apk ...]
-
-Options:
-  --apk FILE    APK file to sign. Can be repeated.
-  --help        Show this help message.
-
-Examples:
-  bash sign-apk.sh --apk app-release-unsigned.apk
-
-  bash sign-apk.sh \
-    --apk app1-unsigned.apk \
-    --apk app2-unsigned.apk
-
-Output:
-  app-release-unsigned.apk -> app-release-signed.apk
-
-The original APK is preserved.
-```
-
 ## Run locally
 
 Preferred single APK:
@@ -182,53 +149,6 @@ Verbose output:
   curl, sha256sum, zipalign, and apksigner diagnostics are displayed
   directly, including download, checksum, alignment, signing, and
   signature verification details.
-EOF
-}
-
-# ============================================================
-# ARGUMENTS
-# ============================================================
-
-APK_FILES=()
-
-while [[ $# -gt 0 ]]; do
-    case "$1" in
-        --apk)
-            if [[ $# -lt 2 || -z "${2:-}" ]]; then
-                echo "ERROR: --apk requires a file path."
-                exit 1
-            fi
-            APK_FILES+=("$2")
-            shift 2
-            ;;
-        --help|-h)
-            show_help
-            exit 0
-            ;;
-        -*)
-            # Preferred compact form: -path/to/file.apk
-            APK_PATH="${1:1}"
-            if [[ -z "$APK_PATH" ]]; then
-                echo "ERROR: A single-dash argument must include an APK path."
-                exit 1
-            fi
-            APK_FILES+=("$APK_PATH")
-            shift
-            ;;
-        *)
-            echo "ERROR: Unexpected argument: $1"
-            echo "Use -FILE.apk or --apk FILE.apk."
-            show_help
-            exit 1
-            ;;
-    esac
-done
-
-if [[ ${#APK_FILES[@]} -eq 0 ]]; then
-    echo "ERROR: No APK files provided."
-    show_help
-    exit 1
-fi
 ```
 
 ## Hosted files
