@@ -87,7 +87,7 @@ The original APKs are preserved. Signed files are created beside their inputs:
 
 | Input | Output |
 |---|---|
-| `app-release-unsigned.apk` | `app-release-signed.apk` |
+| `app-release-unsigned.apk` | `app-release-unsigned-signed.apk` |
 | `app-debug.apk` | `app-debug-signed.apk` |
 
 The script aligns each APK, signs it, verifies its signature, checks alignment, and reports a success/failure summary.
