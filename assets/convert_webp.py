@@ -20,8 +20,34 @@ from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
 
-# -d skips the final source-folder deletion prompt.
+# Command-line options:
+#   -d       Skip the final source-folder deletion prompt.
+#   -P PATH  Set the source folder (quote paths containing spaces).
+#   -QNN     Set quality, e.g. -Q85.
 SKIP_DELETE_PROMPT = "-d" in sys.argv[1:]
+
+CLI_SOURCE_DIR = None
+CLI_QUALITY = None
+_args = sys.argv[1:]
+_i = 0
+while _i < len(_args):
+    _arg = _args[_i]
+    if _arg == "-P":
+        if CLI_SOURCE_DIR is not None or _i + 1 >= len(_args):
+            print("Usage error: -P must be followed by one source-folder path.")
+            sys.exit(2)
+        _i += 1
+        CLI_SOURCE_DIR = Path(_args[_i]).expanduser()
+    elif _arg.startswith("-Q"):
+        _q_text = _arg[2:]
+        if CLI_QUALITY is not None or not _q_text.isdigit():
+            print("Usage error: quality must be supplied directly after -Q (example: -Q85).")
+            sys.exit(2)
+        CLI_QUALITY = int(_q_text)
+        if not 0 <= CLI_QUALITY <= 100:
+            print("Quality must be between 0 and 100.")
+            sys.exit(2)
+    _i += 1
 
 # ══════════════════════════════════════════════════════════
 #  USER CONFIGURATION  ← edit these values
@@ -264,9 +290,17 @@ def strip_quotes(s: str) -> str:
         return s[1:-1]
     return s
 
-def prompt_startup() -> tuple:
-    default_q = DEFAULT_QUALITY
-    default_d = SOURCE_DIR
+def prompt_startup(cli_quality=None, cli_source_dir=None) -> tuple:
+    default_q = DEFAULT_QUALITY if cli_quality is None else cli_quality
+    default_d = SOURCE_DIR if cli_source_dir is None else cli_source_dir
+
+    # When both values are supplied on the command line, no startup prompt is needed.
+    if cli_quality is not None and cli_source_dir is not None:
+        if not default_d.exists() or not default_d.is_dir():
+            print(f"Invalid source folder: {default_d}")
+            sys.exit(2)
+        return default_q, default_d.resolve()
+
     while True:
         try:
             print(f"Quality/Path [default: q={default_q} dir={default_d}]:")
@@ -1533,7 +1567,7 @@ def write_report(log_path: Path, *, stats: dict):
 #  STARTUP
 # ══════════════════════════════════════════════════════════
 
-QUALITY, SOURCE_DIR = prompt_startup()
+QUALITY, SOURCE_DIR = prompt_startup(CLI_QUALITY, CLI_SOURCE_DIR)
 SOURCE_DIR_CHOSEN   = SOURCE_DIR
 
 if not SOURCE_DIR.exists():
