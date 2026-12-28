@@ -22,8 +22,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
 
 # Command-line options:
 #   -d       Skip the final source-folder deletion prompt.
-#   -P PATH  Set the source folder (quote paths containing spaces).
-#   -QNN     Set quality, e.g. -Q85.
+#   -p PATH  Set the source folder (quote paths containing spaces).
+#   -qNN     Set quality, e.g. -Q85.
 SKIP_DELETE_PROMPT = "-d" in sys.argv[1:]
 
 CLI_SOURCE_DIR = None
@@ -32,16 +32,16 @@ _args = sys.argv[1:]
 _i = 0
 while _i < len(_args):
     _arg = _args[_i]
-    if _arg == "-P":
+    if _arg == "-p":
         if CLI_SOURCE_DIR is not None or _i + 1 >= len(_args):
             print("Usage error: -P must be followed by one source-folder path.")
             sys.exit(2)
         _i += 1
         CLI_SOURCE_DIR = Path(_args[_i]).expanduser()
-    elif _arg.startswith("-Q"):
+    elif _arg.startswith("-q"):
         _q_text = _arg[2:]
         if CLI_QUALITY is not None or not _q_text.isdigit():
-            print("Usage error: quality must be supplied directly after -Q (example: -Q85).")
+            print("Usage error: quality must be supplied directly after -q (example: -q85).")
             sys.exit(2)
         CLI_QUALITY = int(_q_text)
         if not 0 <= CLI_QUALITY <= 100:
