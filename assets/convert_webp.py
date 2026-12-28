@@ -20,6 +20,9 @@ from pathlib import Path
 from datetime import datetime
 from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
 
+# -d skips the final source-folder deletion prompt.
+SKIP_DELETE_PROMPT = "-d" in sys.argv[1:]
+
 # ══════════════════════════════════════════════════════════
 #  USER CONFIGURATION  ← edit these values
 # ══════════════════════════════════════════════════════════
@@ -2214,7 +2217,7 @@ def _rmtree_handler(func, path, exc_info):
         raise exc_info[1].with_traceback(exc_info[2])
 
 try:
-    if processed_results_sorted or prescan_ignored_results:
+    if (not SKIP_DELETE_PROMPT) and (processed_results_sorted or prescan_ignored_results):
         print("Delete Source Folder?\n")
         print("The following directory will be permanently deleted.\n")
         print(f"    {_DELETE_TARGET}\n")
