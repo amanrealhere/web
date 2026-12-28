@@ -22,8 +22,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed, CancelledError
 
 # Command-line options:
 #   -d       Skip the final source-folder deletion prompt.
-#   -p PATH  Set the source folder (quote paths containing spaces).
-#   -qNN     Set quality, e.g. -q85.
+#   -p PATH  Set the source folder (quote the path in the shell only if it has spaces).
+#   -qNN     Set quality, e.g. -q85 (the number must immediately follow -q).
 SKIP_DELETE_PROMPT = "-d" in sys.argv[1:]
 
 CLI_SOURCE_DIR = None
@@ -32,21 +32,28 @@ _args = sys.argv[1:]
 _i = 0
 while _i < len(_args):
     _arg = _args[_i]
-    if _arg == "-p":
-        if CLI_SOURCE_DIR is not None or _i + 1 >= len(_args):
-            print("Usage error: -p must be followed by one source-folder path.")
+    if _arg == "-d":
+        _i += 1
+        continue
+    elif _arg == "-p":
+        if CLI_SOURCE_DIR is not None or _i + 1 >= len(_args) or _args[_i + 1].startswith("-"):
+            print('Usage error: -p must be followed by one source-folder path (quote paths containing spaces).')
             sys.exit(2)
         _i += 1
         CLI_SOURCE_DIR = Path(_args[_i]).expanduser()
     elif _arg.startswith("-q"):
         _q_text = _arg[2:]
         if CLI_QUALITY is not None or not _q_text.isdigit():
-            print("Usage error: quality must be supplied directly after -q (example: -q85).")
+            print("Usage error: quality must be attached directly to -q (example: -q85; not -q 85).")
             sys.exit(2)
         CLI_QUALITY = int(_q_text)
         if not 0 <= CLI_QUALITY <= 100:
             print("Quality must be between 0 and 100.")
             sys.exit(2)
+    else:
+        print(f"Unknown argument: {_arg}")
+        print("Usage: python convert_webp.py [-d] [-p PATH] [-qNN]")
+        sys.exit(2)
     _i += 1
 
 # ══════════════════════════════════════════════════════════
@@ -294,50 +301,73 @@ def prompt_startup(cli_quality=None, cli_source_dir=None) -> tuple:
     default_q = DEFAULT_QUALITY if cli_quality is None else cli_quality
     default_d = SOURCE_DIR if cli_source_dir is None else cli_source_dir
 
-    # When both values are supplied on the command line, no startup prompt is needed.
+    # Validate a command-line path before asking for any missing value.
+    if cli_source_dir is not None and (not default_d.exists() or not default_d.is_dir()):
+        print(f"Invalid source folder: {default_d}")
+        sys.exit(2)
+
+    # Both values were supplied: there is nothing left to ask.
     if cli_quality is not None and cli_source_dir is not None:
-        if not default_d.exists() or not default_d.is_dir():
-            print(f"Invalid source folder: {default_d}")
-            sys.exit(2)
         return default_q, default_d.resolve()
 
     while True:
         try:
-            print(f"Quality/Path [default: q={default_q} dir={default_d}]:")
+            if cli_source_dir is not None:
+                print(f"Quality [0-100, default: {default_q}]:")
+            elif cli_quality is not None:
+                print(f"Source folder [default: {default_d}]:")
+            else:
+                print(f"Quality/Source folder [defaults: q={default_q}, path={default_d}]:")
+                print("Enter a quality, a path, or a quality followed by a path.")
             raw = input("> ")
         except EOFError:
             return default_q, default_d.resolve()
         except KeyboardInterrupt:
-            print("\nAborted.")
+            print("\\nAborted.")
             sys.exit(1)
 
         raw_t = raw.strip()
         if not raw_t:
             return default_q, default_d.resolve()
 
+        # -p was supplied: only quality is missing.
+        if cli_source_dir is not None:
+            if not raw_t.isdigit():
+                print("Enter a quality number from 0 to 100, or press Enter for the default.")
+                continue
+            quality = int(raw_t)
+            if not 0 <= quality <= 100:
+                print("Quality must be between 0 and 100.")
+                continue
+            return quality, default_d.resolve()
+
+        # -q was supplied: only the source path is missing.
+        if cli_quality is not None:
+            path_str = strip_quotes(raw_t)
+            candidate = Path(path_str).expanduser()
+            if not candidate.exists() or not candidate.is_dir():
+                print(f"Invalid source folder: {candidate}")
+                continue
+            return default_q, candidate.resolve()
+
+        # No startup flags: retain the flexible interactive input.
         parts = raw_t.split(None, 1)
         first_token = parts[0]
 
-        if first_token.isdigit() or (first_token.startswith('-') and first_token[1:].isdigit()):
+        if first_token.isdigit():
             quality = int(first_token)
-            if quality < 0 or quality > 100:
+            if not 0 <= quality <= 100:
                 print("Quality must be between 0 and 100.")
                 continue
-            if len(parts) > 1:
-                path_str = strip_quotes(parts[1].strip())
-            else:
-                path_str = None
-        elif raw_t.startswith('/') or raw_t.startswith('"/') or raw_t.startswith("'/"):
+            path_str = strip_quotes(parts[1].strip()) if len(parts) > 1 else None
+        else:
             quality = default_q
             path_str = strip_quotes(raw_t)
-        else:
-            print("Invalid input.")
-            continue
 
         if path_str is not None:
-            candidate = Path(path_str)
+            candidate = Path(path_str).expanduser()
             if not candidate.exists() or not candidate.is_dir():
-                print("Invalid input.")
+                print(f"Invalid source folder: {candidate}")
                 continue
             chosen_dir = candidate
         else:
