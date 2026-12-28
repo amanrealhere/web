@@ -316,6 +316,7 @@ def prompt_startup(cli_quality=None, cli_source_dir=None) -> tuple:
                 print(f"Quality [0-100, default: {default_q}]:")
             elif cli_quality is not None:
                 print(f"Source folder [default: {default_d}]:")
+                print("Enter the folder path (quotes are optional here), or press Enter for the default.")
             else:
                 print(f"Quality/Source folder [defaults: q={default_q}, path={default_d}]:")
                 print("Enter a quality, a path, or a quality followed by a path.")
@@ -323,7 +324,7 @@ def prompt_startup(cli_quality=None, cli_source_dir=None) -> tuple:
         except EOFError:
             return default_q, default_d.resolve()
         except KeyboardInterrupt:
-            print("\\nAborted.")
+            print("\nAborted.")
             sys.exit(1)
 
         raw_t = raw.strip()
@@ -354,7 +355,7 @@ def prompt_startup(cli_quality=None, cli_source_dir=None) -> tuple:
         parts = raw_t.split(None, 1)
         first_token = parts[0]
 
-        if first_token.isdigit():
+        if first_token.isdigit() or (first_token.startswith("-") and first_token[1:].isdigit()):
             quality = int(first_token)
             if not 0 <= quality <= 100:
                 print("Quality must be between 0 and 100.")
