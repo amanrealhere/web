@@ -1,0 +1,117 @@
+name: Build ArchiveWeb.page Extension Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "ArchiveWeb.page branch, tag, or commit to build"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archivewebpage-extension-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out this repository (release destination)
+        uses: actions/checkout@v4
+
+      - name: Check out ArchiveWeb.page source
+        uses: actions/checkout@v4
+        with:
+          repository: webrecorder/archiveweb.page
+          ref: ${{ inputs.source_ref }}
+          path: archivewebpage
+          fetch-depth: 0
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+          cache: yarn
+          cache-dependency-path: archivewebpage/yarn.lock
+
+      - name: Activate the repository-pinned Yarn
+        working-directory: archivewebpage
+        run: |
+          corepack enable
+          corepack prepare yarn@4.17.1 --activate
+          yarn --version
+
+      - name: Install dependencies
+        working-directory: archivewebpage
+        run: yarn install --immutable
+
+      - name: Lint source
+        working-directory: archivewebpage
+        run: yarn run lint
+
+      - name: Update bundled Ruffle runtime
+        working-directory: archivewebpage
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ruffle/download-latest-ruffle.sh
+
+      - name: Build Chromium extension
+        working-directory: archivewebpage
+        run: yarn run build
+
+      - name: Package extension and checksums
+        id: package
+        working-directory: archivewebpage
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          ARCHIVE="ArchiveWeb.page-${VERSION}-extension.zip"
+
+          test -f dist/ext/manifest.json
+          cp LICENSE.md dist/ext/LICENSE.md
+          mkdir -p ../release-assets
+          (
+            cd dist/ext
+            zip -qr "../../release-assets/${ARCHIVE}" .
+          )
+          cp LICENSE.md ../release-assets/ArchiveWeb.page-LICENSE.md
+          printf '%s\n' "${SOURCE_SHA}" > ../release-assets/SOURCE-COMMIT.txt
+          (
+            cd ../release-assets
+            sha256sum "${ARCHIVE}" > SHA256SUMS
+          )
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "source_sha=${SOURCE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: archivewebpage-extension-v${{ steps.package.outputs.version }}-run${{ github.run_number }}
+          name: ArchiveWeb.page Extension v${{ steps.package.outputs.version }} (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/${{ steps.package.outputs.archive }}
+            release-assets/SHA256SUMS
+            release-assets/ArchiveWeb.page-LICENSE.md
+            release-assets/SOURCE-COMMIT.txt
+          body: |
+            Chromium extension build of [webrecorder/archiveweb.page](https://github.com/webrecorder/archiveweb.page).
+
+            - Upstream ref requested: ${{ inputs.source_ref }}
+            - Upstream commit: ${{ steps.package.outputs.source_sha }}
+            - Upstream package version: ${{ steps.package.outputs.version }}
+            - Build: ${{ github.run_number }}
+
+            Install by extracting the extension ZIP and loading its folder (the one containing manifest.json) as an unpacked extension at chrome://extensions.
+
+            The extension is distributed under the upstream project's AGPL-3.0-or-later license. The upstream source commit is recorded in SOURCE-COMMIT.txt.
