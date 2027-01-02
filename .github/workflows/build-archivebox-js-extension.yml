@@ -1,0 +1,112 @@
+name: Build ArchiveBox JS Extension Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_ref:
+        description: "ArchiveBox/archivebox-js branch, tag, or commit to build"
+        required: true
+        default: "main"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: archivebox-js-extension-release
+  cancel-in-progress: false
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out release repository
+        uses: actions/checkout@v4
+
+      - name: Check out ArchiveBox JS source
+        uses: actions/checkout@v4
+        with:
+          repository: ArchiveBox/archivebox-js
+          ref: ${{ inputs.source_ref }}
+          path: archivebox-js
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24.x"
+          cache: pnpm
+          cache-dependency-path: archivebox-js/pnpm-lock.yaml
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+
+      - name: Install frozen dependencies
+        working-directory: archivebox-js
+        run: pnpm install --frozen-lockfile
+
+      - name: TypeScript checks
+        working-directory: archivebox-js
+        run: pnpm compile
+
+      - name: Build Chrome MV3 extension
+        working-directory: archivebox-js
+        run: pnpm build
+
+      - name: Package extension and checksums
+        id: package
+        working-directory: archivebox-js
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
+          SOURCE_SHA="$(git rev-parse HEAD)"
+          EXT_DIR=".output/chrome-mv3"
+          ARCHIVE="ArchiveBox-JS-${VERSION}-chrome-mv3.zip"
+
+          test -s "${EXT_DIR}/manifest.json"
+          mkdir -p ../release-assets
+          cp LICENSE ../release-assets/ArchiveBox-JS-LICENSE
+          cp PRIVACY.md ../release-assets/ArchiveBox-JS-PRIVACY.md
+          printf '%s\n' "${SOURCE_SHA}" > ../release-assets/SOURCE-COMMIT.txt
+          (
+            cd "${EXT_DIR}"
+            zip -qr "../../release-assets/${ARCHIVE}" .
+          )
+          (
+            cd ../release-assets
+            sha256sum "${ARCHIVE}" > SHA256SUMS
+          )
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "source_sha=${SOURCE_SHA}" >> "$GITHUB_OUTPUT"
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: archivebox-js-v${{ steps.package.outputs.version }}-run${{ github.run_number }}
+          name: ArchiveBox JS v${{ steps.package.outputs.version }} — Chrome extension (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/${{ steps.package.outputs.archive }}
+            release-assets/SHA256SUMS
+            release-assets/ArchiveBox-JS-LICENSE
+            release-assets/ArchiveBox-JS-PRIVACY.md
+            release-assets/SOURCE-COMMIT.txt
+          body: |
+            Chrome Manifest V3 extension build from [ArchiveBox/archivebox-js](https://github.com/ArchiveBox/archivebox-js).
+
+            - Upstream ref requested: ${{ inputs.source_ref }}
+            - Upstream source commit: ${{ steps.package.outputs.source_sha }}
+            - Upstream package version: ${{ steps.package.outputs.version }}
+            - Build run: ${{ github.run_number }}
+
+            Install: download and extract the extension ZIP, open chrome://extensions (or brave://extensions), enable Developer mode, choose Load unpacked, and select the extracted folder containing manifest.json.
+
+            Built using the upstream documented pnpm workflow. Source is licensed AGPL-3.0-or-later; see the attached license and privacy notice.
