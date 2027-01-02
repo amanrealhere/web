@@ -32,17 +32,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: "24.x"
           cache: pnpm
           cache-dependency-path: archivebox-js/pnpm-lock.yaml
-
-      - name: Set up pnpm
-        uses: pnpm/action-setup@v4
-        with:
-          version: 10.33.2
 
       - name: Install frozen dependencies
         working-directory: archivebox-js
@@ -74,7 +74,7 @@ jobs:
           printf '%s\n' "${SOURCE_SHA}" > ../release-assets/SOURCE-COMMIT.txt
           (
             cd "${EXT_DIR}"
-            zip -qr "../../release-assets/${ARCHIVE}" .
+            zip -qr "../../../release-assets/${ARCHIVE}" .
           )
           (
             cd ../release-assets
