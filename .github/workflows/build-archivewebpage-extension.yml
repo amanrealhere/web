@@ -78,7 +78,7 @@ jobs:
           mkdir -p ../release-assets
           (
             cd dist/ext
-            zip -qr "../../release-assets/${ARCHIVE}" .
+            zip -qr "../../../release-assets/${ARCHIVE}" .
           )
           cp LICENSE.md ../release-assets/ArchiveWeb.page-LICENSE.md
           printf '%s\n' "${SOURCE_SHA}" > ../release-assets/SOURCE-COMMIT.txt
